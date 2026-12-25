@@ -440,6 +440,84 @@ def test_falha_na_troca_devolve_a_pasta_anterior(recursos, pastas, monkeypatch):
     assert [p.name for p in do_cliente(recursos).batimento_saida.iterdir()] == ["2026-12-23"]
 
 
+def test_refazer_com_a_pasta_do_dia_em_uso(recursos, pastas, monkeypatch):
+    rodar(recursos)
+    saida = do_cliente(recursos).batimento_saida.resolve()
+    destino = saida / DIA.isoformat()
+    antes = sorted(p.relative_to(destino) for p in destino.rglob("*"))
+    (destino / "marca.txt").write_text("resultado anterior")
+    monkeypatch.chdir(destino)  # no Windows, a pasta atual de um programa não pode ser renomeada
+    rodar(recursos, refazer=True)
+    monkeypatch.undo()
+    assert sorted(p.relative_to(destino) for p in destino.rglob("*")) == antes
+    guardada = next(saida.glob("*_substituida_*"))
+    assert (guardada / "marca.txt").is_file() and (guardada / "resumo.json").is_file()
+    assert len(list(saida.iterdir())) == 2
+
+
+def test_arquivo_aberto_desfaz_a_troca_e_diz_o_que_fechar(recursos, pastas, monkeypatch):
+    rodar(recursos)
+    saida = do_cliente(recursos).batimento_saida
+    destino = saida / DIA.isoformat()
+    antes = sorted(destino.rglob("*"))
+    renomear = os.rename
+
+    def falhar(origem, para):
+        if origem == destino or origem == destino / "vic_tratada":
+            raise PermissionError
+        renomear(origem, para)
+
+    monkeypatch.setattr(rotina.os, "rename", falhar)
+    with pytest.raises(ErroOperacao, match="Feche os que estiverem abertos"):
+        rodar(recursos, refazer=True)
+    assert sorted(destino.rglob("*")) == antes and list(saida.iterdir()) == [destino]
+
+
+def test_troca_que_nao_da_para_desfazer_nao_mistura_os_resultados(recursos, pastas, monkeypatch):
+    rodar(recursos)
+    saida = do_cliente(recursos).batimento_saida
+    destino = saida / DIA.isoformat()
+    (destino / "marca.txt").write_text("resultado anterior")
+    renomear = os.rename
+
+    def falhar(origem, para):
+        novo = ".parcial_" in str(origem)
+        entrando = novo and origem.name in ("vic_tratada", origem.parent.name) or novo and para == destino
+        voltando = ".parcial_" in str(para)
+        if origem == destino or entrando or voltando:
+            raise PermissionError
+        renomear(origem, para)
+
+    monkeypatch.setattr(rotina.os, "rename", falhar)
+    with pytest.raises(ErroOperacao, match="_substituida_") as erro:
+        rodar(recursos, refazer=True)
+    assert erro.value.codigo == "TROCA_INCOMPLETA"
+    assert not (destino / "marca.txt").exists() and not (destino / "resumo.json").exists()
+    guardada = next(saida.glob("*_substituida_*"))
+    assert (guardada / "marca.txt").is_file() and (guardada / "resumo.json").is_file()
+
+    monkeypatch.undo()
+    rodar(recursos, refazer=True)
+    assert (destino / "resumo.json").is_file()
+
+
+def test_arquivo_que_chega_durante_a_troca_nao_fica_com_o_resultado_novo(tmp_path, monkeypatch):
+    origem, destino = tmp_path / "dia", tmp_path / "guardada"
+    (origem / "baixa").mkdir(parents=True)
+    renomear = os.rename
+
+    def chegar(de, para):
+        if de == origem:
+            raise PermissionError
+        renomear(de, para)
+        (origem / "novo.txt").write_text("x")
+
+    monkeypatch.setattr(rotina.os, "rename", chegar)
+    with pytest.raises(PermissionError):
+        rotina._mover(origem, destino)
+    assert sorted(p.name for p in origem.iterdir()) == ["baixa", "novo.txt"] and not destino.exists()
+
+
 def test_base_que_mudou_muito_de_tamanho_gera_aviso(recursos, pastas):
     anterior = do_cliente(recursos).batimento_saida / "2026-12-22"
     anterior.mkdir(parents=True)

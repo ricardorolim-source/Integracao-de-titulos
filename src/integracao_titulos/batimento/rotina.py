@@ -122,21 +122,87 @@ def _limpar_interrompidos(saida: Path, atual: Path) -> None:
             shutil.rmtree(pasta, ignore_errors=True)
 
 
+class _TrocaIncompleta(Exception):
+    """A troca falhou no meio e não deu para desfazer."""
+
+
 def _publicar(parcial: Path, destino: Path, refazer: bool) -> None:
-    """A pasta do dia aparece inteira ou não aparece. A anterior é guardada, nunca apagada."""
-    anterior = None
-    if destino.exists():
-        if not refazer:
-            raise ErroOperacao("BATIMENTO_JA_FEITO", "Outro batimento desse dia terminou antes deste.")
-        anterior = destino.with_name(f"{destino.name}_substituida_{datetime.now():%Y%m%d_%H%M%S_%f}")
-        os.rename(destino, anterior)
+    """Troca a pasta do dia. A anterior é guardada, nunca apagada; se a troca falhar, ela volta."""
+    anterior = destino.with_name(f"{destino.name}_substituida_{datetime.now():%Y%m%d_%H%M%S_%f}")
     try:
-        os.rename(parcial, destino)
+        if destino.exists():
+            if not refazer:
+                raise ErroOperacao("BATIMENTO_JA_FEITO", "Outro batimento desse dia terminou antes deste.")
+            _mover(destino, anterior, resumo_primeiro=True)
+        try:
+            _mover(parcial, destino)
+        except OSError:
+            _devolver(anterior, destino)
+            raise
+    except PermissionError:
+        raise ErroOperacao(
+            "PASTA_INACESSIVEL",
+            f"Não foi possível trocar os arquivos de {destino.resolve()}. Feche os que estiverem abertos, "
+            "como no Excel, e peça de novo.",
+        ) from None
+    except _TrocaIncompleta:
+        guardado = f" O resultado anterior está em {anterior.resolve()}." if anterior.exists() else ""
+        raise ErroOperacao(
+            "TROCA_INCOMPLETA",
+            f"A troca parou no meio: não importe os arquivos de {destino.resolve()}, que está incompleta."
+            f"{guardado} Feche os arquivos abertos e peça de novo, marcando Refazer.",
+        ) from None
+
+
+def _devolver(anterior: Path, destino: Path) -> None:
+    if not anterior.exists():
+        return
+    try:
+        _mover(anterior, destino)
+    except OSError as erro:
+        raise _TrocaIncompleta from erro
+
+
+def _mover(origem: Path, destino: Path, resumo_primeiro: bool = False) -> None:
+    """Move a pasta inteira. No Windows, basta outro programa mostrá-la para isso falhar: vai o conteúdo.
+
+    O resumo é o último a chegar à pasta do dia e o primeiro a sair: sem ele, o dia está incompleto.
+    """
+    if not destino.exists():
+        try:
+            os.rename(origem, destino)
+            return
+        except PermissionError:
+            log.info("Pasta %s em uso: movendo o conteúdo.", origem.name)
+    destino.mkdir(exist_ok=True)
+    movidos: list[Path] = []
+    itens = sorted(origem.iterdir(), key=lambda item: (item.name == NOME_RESUMO) != resumo_primeiro)
+    try:
+        for item in itens:
+            os.rename(item, destino / item.name)
+            movidos.append(item)
+        if any(origem.iterdir()):  # chegou algo durante a troca: não pode ficar junto do resultado novo
+            raise PermissionError
     except OSError:
-        if anterior is not None:
-            with suppress(OSError):
-                os.rename(anterior, destino)
+        _desfazer(movidos, destino)
         raise
+    # Se continuar em uso, sobra vazia e recebe o resultado novo.
+    with suppress(OSError):
+        origem.rmdir()
+
+
+def _desfazer(movidos: list[Path], destino: Path) -> None:
+    presos = []
+    for item in reversed(movidos):
+        try:
+            os.rename(destino / item.name, item)
+        except OSError:
+            presos.append(item.name)
+    if presos:
+        log.error("Troca da pasta %s incompleta; não voltaram: %s", destino.name, ", ".join(presos))
+        raise _TrocaIncompleta
+    with suppress(OSError):
+        destino.rmdir()
 
 
 def _gerar(
