@@ -68,6 +68,7 @@ td .linha { margin: 0; align-items: center; flex-wrap: nowrap; }
 [aria-sort] .ordem span { opacity: 1; }
 .filtro { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: .75rem 1rem; margin-bottom: 1rem; padding: 1rem; background: #fff; border: 1px solid var(--borda); border-radius: 6px; }
 .filtro input, .filtro select { width: 100%; }
+.filtro input[type="checkbox"] { width: auto; }
 .filtro .acoes { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; }
 .filtro-atual { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem 1rem; margin: 0 0 .75rem; overflow-wrap: anywhere; }
 .botao { display: inline-block; padding: .45rem .6rem; border: 1px solid var(--acao); border-radius: 4px; background: #fff; text-decoration: none; }

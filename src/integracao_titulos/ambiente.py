@@ -30,6 +30,9 @@ class Ambiente(BaseSettings):
     # Soma de todos os agendadores que usam o mesmo banco. Zero: sem limite geral.
     max_execucoes_simultaneas: int = Field(default=0, ge=0)
     cookie_seguro: bool = False
+    # Batimento da VIC: pastas dos arquivos recebidos (vic, max, judicial, acordos, blacklist) e gerados.
+    batimento_entrada: Path = Path("input")
+    batimento_saida: Path = Path("output")
     # Separados por ponto e vírgula. Limitam as origens que podem ser cadastradas pelo painel.
     pastas_permitidas: str = ""
     sftp_permitidos: str = ""  # cada item: CREDENCIAL@servidor ou CREDENCIAL@servidor:porta

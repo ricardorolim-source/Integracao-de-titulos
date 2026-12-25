@@ -44,6 +44,7 @@ Se o 001 já tinha sido executado antes das telas de cadastro, execute só
 [sql/003_atualizar_cadastros.sql](sql/003_atualizar_cadastros.sql) e, em seguida, o 004.
 Se só faltar a tabela `IntegracaoExecucaoEtapas`, execute
 [sql/004_acompanhar_execucoes.sql](sql/004_acompanhar_execucoes.sql). No SQLite, ela é criada ao iniciar.
+Se só faltar a tabela `IntegracaoBatimentos`, execute [sql/005_batimento.sql](sql/005_batimento.sql).
 Depois, defina no ambiente ou em um arquivo `.env`:
 
 | Variável | Padrão |
@@ -56,6 +57,8 @@ Depois, defina no ambiente ou em um arquivo `.env`:
 | `INTEG_MAX_EXECUCOES_SIMULTANEAS` | `0` (sem limite geral). Máximo de execuções ao mesmo tempo, somando todos os agendadores do mesmo banco; use o mesmo valor em todos os servidores. Cada agendador executa uma por vez |
 | `INTEG_PASTAS_PERMITIDAS` | vazio. Pastas que o painel pode usar como origem ou para a lista de clientes a retirar, separadas por `;` |
 | `INTEG_SFTP_PERMITIDOS` | vazio. Credencial e servidor que o painel pode combinar, como `REFERENCIA@sftp.cliente.com.br:22`, separados por `;` |
+| `INTEG_BATIMENTO_ENTRADA` | `input`. Pasta com os arquivos recebidos para o batimento da VIC |
+| `INTEG_BATIMENTO_SAIDA` | `output`. Pasta dos arquivos gerados pelo batimento |
 | `INTEG_COOKIE_SEGURO` | `false`; use `true` com HTTPS |
 
 ## Uso
@@ -69,7 +72,7 @@ Depois, defina no ambiente ou em um arquivo `.env`:
 
 | Tabela | Manutenção |
 |---|---|
-| `IntegracaoClientes`, `IntegracaoOrigens`, `IntegracaoAgendamentos`, `IntegracaoDestinos` | Tela do cliente. Nada é apagado, só desativado |
+| `IntegracaoClientes`, `IntegracaoOrigens`, `IntegracaoAgendamentos`, `IntegracaoDestinos` | Tela do cliente: alterar e desativar, ou excluir o cliente com tudo o que depende dele |
 | `IntegracaoLayouts`, `IntegracaoLayoutCampos`, `IntegracaoRegras` | Por rascunho. Publicar cria uma nova versão; as anteriores não mudam |
 | `IntegracaoUsuarios` | Tela de usuários |
 | `IntegracaoHistorico`, `IntegracaoExecucoes`, `IntegracaoExecucaoEtapas`, `IntegracaoArquivos`, `IntegracaoProcessamentos`, `IntegracaoRegistrosErros`, `IntegracaoSaidas` | Registram o que aconteceu. O administrador pode excluir uma execução com seus resultados; o histórico nunca é apagado |
@@ -94,7 +97,7 @@ versões de layout, então escolha um dos dois caminhos para cada cliente.
 
 O perfil `CONSULTA` vê execuções e erros mascarados. O perfil `OPERADOR` também executa, cancela, reprocessa, testa
 arquivos e baixa CSVs. O perfil `ADMINISTRADOR` também altera cadastros e usuários e exclui
-execuções.
+clientes e execuções.
 
 ### Quando o cliente muda o arquivo
 
@@ -116,6 +119,40 @@ Para encerrar um layout, publique uma nova versão com `vigencia_fim`. A versão
 | Execução parece parada | Abrir a execução: o quadro no topo diz se ela trabalha, espera ou parou |
 | Interromper uma execução | **Cancelar** no painel. Os arquivos que faltaram entram na próxima |
 | Apagar uma execução | **Excluir** no painel, se o CSV não foi baixado nem importado. Arquivos ainda na origem serão buscados de novo |
+| Apagar um cliente | **Excluir** em Cadastros, digitando o código. Apaga cadastro, layouts, execuções, arquivos, CSVs e histórico; fica só o registro `CLIENTE_EXCLUIDO` em `IntegracaoHistorico` |
+
+### Batimento da VIC
+
+Compara a base da VIC com o MAX e gera os arquivos de importação, com as regras do
+[guia](docs/VIC_como_fazer_o_batimento_a_mao.pdf). Use **Batimento** no painel (com o agendador ligado) ou
+`integracao batimento --data AAAA-MM-DD`.
+
+| Pasta de `input` | O que colocar | Qual arquivo vale |
+|---|---|---|
+| `vic` | `candiotto.csv` ou o ZIP | O gravado no dia do batimento; de outro dia, só com confirmação |
+| `max` | `MaxSmart_dd_mm_aa.csv` ou o ZIP | O que tem a data do dia no nome |
+| `judicial` | `ClientesJudiciais_dd_mm_aa.csv` ou o ZIP | O que tem a data do dia no nome |
+| `acordos` | CSV com a coluna `CPF_CNPJ` e a data no nome | O do dia. **Sem ele, ou vazio, a devolução não é gerada** |
+| `blacklist` | `Blacklist_VIC_AAAA-MM-DD.xlsx` | A de data mais nova no nome |
+
+A base da VIC tem cerca de 450 MB: ajuste `INTEG_MAX_ARQUIVO_MB` (por exemplo, `1000`).
+
+A saída fica em `output/AAAA-MM-DD/`. Arquivo sem nenhuma linha não é criado.
+
+| Pasta | Arquivos |
+|---|---|
+| `vic_tratada`, `max_tratada` | As duas bases depois do tratamento |
+| `inconsistencias` | `vic_inconsistencias` e `max_inconsistencias` |
+| `inclusao` | `Batimento_VIC_1_extra` e `Batimento_VIC_2_jud` |
+| `baixa` | `Baixa_VIC_1_extra` e `Baixa_VIC_2_jud` |
+| `devolucao` | `Devolucao_VIC_1_extra` e `Devolucao_VIC_1_extra_inconsistencia_em_aberto` |
+| `blacklist` | `Devolucao_Blacklist_VIC` (PADRAO) e `Devolucao_Blacklist_Sem_Baixa_VIC`, extra e judicial |
+| `contatos` | `Enriquecimento_VIC` |
+
+O batimento para, sem gravar nada, se faltar ou vier estragado um arquivo obrigatório, se a base ou uma lista for
+de outro dia, ou se houver vencimento inválido. A inclusão ou a devolução fica
+retida, até ser autorizada, se passar de 5% dos títulos abertos ou se a base mudar mais de 1% de um dia para o outro. Refazer um dia guarda a pasta anterior com outro nome. A suspeita de revenda (passo 14 do
+guia) continua sendo conferida por uma pessoa.
 
 ### Filtrar e ordenar
 

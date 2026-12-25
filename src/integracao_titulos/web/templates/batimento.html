@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "macros.html" import situacao %}
+{% block titulo %}Batimento {{ pedido.id }}{% endblock %}
+{% block cabeca %}{% if pedido.ativo %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block conteudo %}
+<h1>Batimento de {{ pedido.dia.strftime("%d/%m/%Y") }} {% if pedido.status == "SUCESSO_COM_REJEICOES" %}<span class="situacao s-sucesso_com_rejeicoes">Concluído com avisos</span>{% else %}{{ situacao(pedido.status) }}{% endif %}</h1>
+<p>Nº {{ pedido.id }} · pedido por {{ pedido.solicitado_por }} em {{ pedido.criado_em|data }} · Início: {{ pedido.inicio_em|data }} · Fim: {{ pedido.fim_em|data }}</p>
+{% if pedido.mensagem %}<p class="mensagem">{{ pedido.mensagem }}</p>{% endif %}
+{% if pedido.ativo %}
+<div class="andamento a-normal"><strong>{{ pedido.etapa or "Na fila" }}</strong> <span>{% if pedido.status == "AGUARDANDO" %}O agendador precisa estar ligado para começar.{% else %}Costuma levar um ou dois minutos.{% endif %}</span></div>
+<p class="nota">Esta tela se atualiza sozinha a cada 5 segundos.</p>
+{% endif %}
+{% if resumo %}
+{% if resumo.avisos %}<h2>Avisos</h2>
+<ul>{% for a in resumo.avisos %}<li>{{ a }}</li>{% endfor %}</ul>{% endif %}
+<h2>Arquivos gerados</h2>
+{% if not vigente %}<p class="mensagem">Este dia foi refeito depois. Use os arquivos do batimento mais recente.</p>{% endif %}
+<div class="rolagem"><table>
+<thead><tr><th>Arquivo</th><th class="num">Linhas</th><th>Ação</th></tr></thead>
+<tbody>
+{% for a in resumo.arquivos %}
+<tr><td>{{ a.caminho }}</td><td class="num">{{ a.linhas }}</td><td>{% if usuario.pode_operar and vigente %}<a href="/batimento/{{ pedido.id }}/arquivos/{{ loop.index0 }}">Baixar CSV</a>{% else %}–{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+<p class="nota">Ordem de importação no MAX: baixa, inclusão, devolução e blacklist, contatos. Espere cada uma terminar.</p>
+<h2>Números</h2>
+<div class="rolagem"><table>
+<thead><tr><th>O quê</th><th class="num">Quantidade</th></tr></thead>
+<tbody>
+{% for nome, rotulo in rotulos.items() %}<tr><td>{{ rotulo }}</td><td class="num">{{ resumo.numeros.get(nome, "–") }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+<h2>Arquivos usados</h2>
+<div class="rolagem"><table>
+<thead><tr><th>Pasta</th><th>Arquivo</th></tr></thead>
+<tbody>
+{% for nome, e in resumo.entradas.items() %}<tr><td>{{ nome }}</td><td>{{ e.arquivo }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+<p><a href="/batimento">Voltar</a></p>
+{% endblock %}

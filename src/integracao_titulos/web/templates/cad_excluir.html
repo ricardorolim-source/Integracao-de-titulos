@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "formulario.html" import problemas %}
+{% block titulo %}Excluir {{ cliente.nome }}{% endblock %}
+{% block conteudo %}
+<p><a href="/cadastros/clientes/{{ cliente.id }}">Voltar ao cliente</a></p>
+<h1>Excluir {{ cliente.nome }}</h1>
+{% if resumo.impedimento %}
+<p class="alerta">{{ resumo.impedimento }}</p>
+{% else %}
+{{ problemas(erros) }}
+<p>Serão apagados do banco e do disco:</p>
+<ul>
+<li>Cadastro do cliente, agenda e contrato do CSV</li>
+<li>Origens: {{ resumo.origens }}</li>
+<li>Versões de layout: {{ resumo.layouts }}</li>
+<li>Rascunhos de layout: {{ resumo.rascunhos }}</li>
+<li>Execuções: {{ resumo.execucoes }}</li>
+<li>Arquivos recebidos: {{ resumo.arquivos }}</li>
+<li>CSVs gerados: {{ resumo.saidas }}</li>
+<li>Histórico do cliente</li>
+</ul>
+<p>Continuam como estão os arquivos na pasta de origem ou no SFTP, a senha guardada no cofre e os títulos já importados.</p>
+{% if resumo.entregues %}<p class="alerta">CSVs já baixados ou importados: {{ resumo.entregues }}. Sem o registro deles, o sistema não avisa se os mesmos arquivos forem carregados de novo.</p>{% endif %}
+<p>Esta ação não pode ser desfeita. Se quiser só parar as execuções, desative o cliente.</p>
+<form method="post" class="cartao">
+<label>Digite o código do cliente ({{ cliente.codigo }}) para confirmar <input name="codigo" required autocomplete="off"></label>
+{% if resumo.entregues %}<label><span><input type="checkbox" name="entregues_confirmados" value="{{ resumo.entregues }}"> Apagar também os CSVs já baixados ou importados</span></label>{% endif %}
+<button class="perigo">Excluir definitivamente</button>
+</form>
+{% endif %}
+{% endblock %}

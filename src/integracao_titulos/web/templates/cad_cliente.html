@@ -57,4 +57,7 @@
 <thead><tr><th>Quando</th><th>Quem</th><th>O quê</th></tr></thead>
 <tbody>{% for h in historico %}<tr><td>{{ h.ocorrido_em|data }}</td><td>{{ h.usuario }}</td><td>{{ h.evento|rotulo }}</td></tr>{% endfor %}</tbody>
 </table></div>
+
+<h2>Excluir</h2>
+<p><a href="/cadastros/clientes/{{ cliente.id }}/excluir">Excluir cliente e tudo o que depende dele</a></p>
 {% endblock %}

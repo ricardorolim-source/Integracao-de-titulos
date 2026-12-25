@@ -6,7 +6,7 @@ import re
 import shutil
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -68,9 +68,26 @@ class Armazenamento:
         if caminho == self._raiz or not caminho.is_relative_to(self._raiz):
             raise ErroOperacao("CAMINHO_INVALIDO", "Caminho fora do armazenamento.")
         if caminho.is_dir():
-            shutil.rmtree(caminho)
+            falhas: list[OSError] = []
+            # Um arquivo aberto não pode impedir a exclusão dos outros.
+            shutil.rmtree(caminho, onexc=lambda _funcao, _item, erro: falhas.append(erro))
+            if falhas:
+                raise falhas[0]
         else:
             caminho.unlink(missing_ok=True)
+
+    @staticmethod
+    def pastas_do_cliente(codigo: str) -> tuple[str, ...]:
+        return (f"originais/{codigo}", f"saidas/{codigo}")
+
+    def apagar_pastas_vazias(self, relativo: str) -> None:
+        """Remove a pasta e as subpastas que não têm nenhum arquivo. As outras ficam."""
+        pasta = (self._raiz / relativo).resolve()
+        if pasta == self._raiz or not pasta.is_relative_to(self._raiz):
+            raise ErroOperacao("CAMINHO_INVALIDO", "Caminho fora do armazenamento.")
+        for atual, _, _ in os.walk(pasta, topdown=False):
+            with suppress(OSError):  # não está vazia, ou está em uso
+                os.rmdir(atual)
 
     def destino(self, relativo: str) -> Path:
         return self._raiz / relativo

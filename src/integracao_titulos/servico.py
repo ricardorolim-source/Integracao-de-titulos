@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from sqlalchemy import select, update
 
 from .andamento import INTERVALO_BATIMENTO_SEGUNDOS, anotar
+from .batimento.fila import executar_batimentos
 from .captura import Recursos, capturar
 from .erros import ErroOperacao, ExecucaoEncerrada
 from .fila import (
@@ -42,7 +43,7 @@ def ciclo(recursos: Recursos) -> int:
     while (execucao_id := reivindicar(recursos.sessoes, agora(), limite, abandono)) is not None:
         executar(recursos, execucao_id)
         executadas += 1
-    return executadas
+    return executadas + executar_batimentos(recursos)
 
 
 def executar_continuamente(recursos: Recursos, parar: threading.Event) -> None:

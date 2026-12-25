@@ -58,24 +58,66 @@ def ler_exclusao(layout: Layout, ambiente: Ambiente) -> ListaLida | None:
     lista = layout.exclusao
     if lista is None:
         return None
+    nome, dados = _abrir_mais_nova(lista, ambiente)
+    procurada = _comparavel(lista.valor_regra)
+    clientes = {
+        possiveis
+        for _, possiveis, regra in _ler_clientes(dados, nome, lista, ambiente, frozenset({procurada}))
+        if regra == procurada
+    }
+    if not clientes:
+        raise ErroOperacao(
+            "LISTA_SEM_CLIENTES",
+            f"{nome}: nenhuma linha tem '{lista.valor_regra}' na coluna '{lista.coluna_regra}'.",
+        )
+    documentos = frozenset(d for possiveis in clientes for d in possiveis)
+    return ListaLida(nome, hashlib.sha256(dados).hexdigest(), len(clientes), documentos)
+
+
+@dataclass(frozen=True)
+class RegrasLidas:
+    arquivo: str
+    sha256: str
+    documentos: dict[str, frozenset[str]]  # regra: CPF/CNPJ dos clientes
+    duvidosas: tuple[int, ...]  # linhas com dígito verificador errado, que podem ser erro de digitação
+
+
+def ler_regras(lista: ListaExclusao, regras: Sequence[str], ambiente: Ambiente) -> RegrasLidas:
+    """Lê todas as linhas da planilha mais nova, separadas pela regra. Uma regra fora da lista é recusada.
+
+    Um documento completo com dígito verificador errado vale como está, e a linha é anotada.
+    """
+    nome, dados = _abrir_mais_nova(lista, ambiente)
+    nomes = {_comparavel(r): r for r in regras}
+    documentos: dict[str, set[str]] = {r: set() for r in regras}
+    duvidosas = []
+    for numero, possiveis, regra in _ler_clientes(dados, nome, lista, ambiente, None):
+        if not _algum_valido(possiveis):
+            duvidosas.append(numero)
+        if regra not in nomes:
+            raise _invalida(nome, f"há uma regra desconhecida; só valem {' e '.join(regras)}.")
+        documentos[nomes[regra]].update(possiveis)
+    if not any(documentos.values()):
+        raise ErroOperacao("LISTA_SEM_CLIENTES", f"{nome}: a planilha não tem nenhum cliente.")
+    return RegrasLidas(
+        nome,
+        hashlib.sha256(dados).hexdigest(),
+        {r: frozenset(d) for r, d in documentos.items()},
+        tuple(duvidosas),
+    )
+
+
+def _abrir_mais_nova(lista: ListaExclusao, ambiente: Ambiente) -> tuple[str, bytes]:
     try:
         caminho = _mais_nova(lista)
         if caminho.stat().st_size > ambiente.max_arquivo_bytes:
             raise _invalida(caminho.name, "passa do limite de tamanho.")
-        dados = caminho.read_bytes()
+        return caminho.name, caminho.read_bytes()
     except OSError:
         raise ErroOperacao(
             "LISTA_INACESSIVEL",
             "Não foi possível abrir a pasta ou a planilha da lista de clientes a retirar.",
         ) from None
-    clientes = _ler_documentos(dados, caminho.name, lista, ambiente)
-    if not clientes:
-        raise ErroOperacao(
-            "LISTA_SEM_CLIENTES",
-            f"{caminho.name}: nenhuma linha tem '{lista.valor_regra}' na coluna '{lista.coluna_regra}'.",
-        )
-    documentos = frozenset(d for possiveis in clientes for d in possiveis)
-    return ListaLida(caminho.name, hashlib.sha256(dados).hexdigest(), len(clientes), documentos)
 
 
 def _mais_nova(lista: ListaExclusao) -> Path:
@@ -108,10 +150,13 @@ def _data_do_nome(nome: str) -> date | None:
     return None
 
 
-def _ler_documentos(
-    dados: bytes, nome: str, lista: ListaExclusao, ambiente: Ambiente
-) -> set[tuple[str, ...]]:
-    """Um item por cliente."""
+def _ler_clientes(
+    dados: bytes, nome: str, lista: ListaExclusao, ambiente: Ambiente, regras: frozenset[str] | None
+) -> list[tuple[int, tuple[str, ...], str]]:
+    """Número, documentos possíveis e regra de cada linha.
+
+    `regras` limita as linhas lidas e exige dígitos verificadores certos; None aceita o documento completo.
+    """
     try:
         conferir_pacote(BytesIO(dados), ambiente.limites.xlsx_descompactado)
         livro = load_workbook(BytesIO(dados), read_only=True, data_only=True)
@@ -121,7 +166,7 @@ def _ler_documentos(
             raise _invalida(nome, "não tem a aba indicada no layout, ou tem várias e o layout não diz qual.")
         aba = livro[escolhida]
         aba.reset_dimensions()
-        return _documentos_da_aba(aba, nome, lista)
+        return _clientes_da_aba(aba, nome, lista, regras)
     except ErroOperacao:
         raise
     except ErroArquivo as erro:
@@ -130,12 +175,16 @@ def _ler_documentos(
         raise _invalida(nome, "está corrompida ou protegida.") from None
 
 
-def _documentos_da_aba(aba, nome: str, lista: ListaExclusao) -> set[tuple[str, ...]]:  # noqa: ANN001
+def _clientes_da_aba(
+    aba,  # noqa: ANN001
+    nome: str,
+    lista: ListaExclusao,
+    regras: frozenset[str] | None,
+) -> list[tuple[int, tuple[str, ...], str]]:
     linhas = aba.iter_rows()
     titulos = [_comparavel(_texto(c)) for c in next(linhas, ())]
     posicoes = [_posicao(titulos, coluna, nome) for coluna in (lista.coluna_lista, lista.coluna_regra)]
-    procurada = _comparavel(lista.valor_regra)
-    documentos = set()
+    clientes = []
     for numero, linha in enumerate(linhas, start=2):
         if numero > MAXIMO_LINHAS:
             raise _invalida(nome, f"tem mais de {MAXIMO_LINHAS} linhas.")
@@ -144,13 +193,17 @@ def _documentos_da_aba(aba, nome: str, lista: ListaExclusao) -> set[tuple[str, .
             if any(c.value is not None for c in linha):
                 raise _invalida(nome, f"linha {numero} está sem valor na coluna '{lista.coluna_regra}'.")
             continue
-        if _comparavel(regra) != procurada:
+        if regras is not None and _comparavel(regra) not in regras:
             continue
         possiveis = documentos_possiveis(documento)
-        if not any(cpf_valido(d) or cnpj_valido(d) for d in possiveis):
+        if not possiveis or (regras is not None and not _algum_valido(possiveis)):
             raise _invalida(nome, f"o CPF/CNPJ da linha {numero} está vazio ou é inválido.")
-        documentos.add(possiveis)
-    return documentos
+        clientes.append((numero, possiveis, _comparavel(regra)))
+    return clientes
+
+
+def _algum_valido(documentos: Sequence[str]) -> bool:
+    return any(cpf_valido(d) or cnpj_valido(d) for d in documentos)
 
 
 def _posicao(titulos: Sequence[str], coluna: str, nome: str) -> int:

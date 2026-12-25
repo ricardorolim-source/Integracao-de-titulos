@@ -14,6 +14,7 @@ from ..cadastro import ler_agendamento, ler_contrato, ler_origem
 from ..captura import Recursos
 from ..configuracao import Agendamento, ContratoCsv, OrigemDiretorio, OrigemSftp
 from ..erros import ErroIntegracao
+from ..exclusao import excluir_cliente, resumir_cliente
 from ..manutencao import (
     DadosCliente,
     NovoCliente,
@@ -155,6 +156,7 @@ def rotas_cadastros(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
     # A dependência no roteador protege também as rotas que forem acrescentadas depois.
     rotas = APIRouter(prefix="/cadastros", dependencies=[Depends(exigir_administrador)])
     _rotas_clientes(rotas, recursos, pagina)
+    _rotas_exclusao(rotas, recursos, pagina)
     _rotas_origens(rotas, recursos, pagina)
     _rotas_agenda_e_destino(rotas, recursos, pagina)
     _rotas_usuarios(rotas, recursos, pagina)
@@ -259,6 +261,41 @@ def _rotas_clientes(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # no
         with recursos.sessoes.begin() as sessao:
             ativar_cliente(sessao, obter(sessao, IntegracaoCliente, cliente_id), ativo, usuario.login)
         return redirecionar(f"/cadastros/clientes/{cliente_id}")
+
+
+def _rotas_exclusao(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # noqa: ANN001
+    def tela(request: Request, usuario: IntegracaoUsuario, cliente_id: int, erros: list[str]) -> Response:
+        with recursos.sessoes() as sessao:
+            cliente = obter(sessao, IntegracaoCliente, cliente_id)
+            resumo = resumir_cliente(sessao, cliente_id, recursos.ambiente.execucao_abandonada_minutos)
+            return pagina(
+                request,
+                "cad_excluir.html",
+                422 if erros else 200,
+                usuario=usuario,
+                cliente=cliente,
+                resumo=resumo,
+                erros=erros,
+            )
+
+    @rotas.get("/clientes/{cliente_id}/excluir")
+    def confirmar(request: Request, cliente_id: int, usuario: Administrador) -> Response:
+        return tela(request, usuario, cliente_id, [])
+
+    @rotas.post("/clientes/{cliente_id}/excluir")
+    def excluir(
+        request: Request,
+        cliente_id: int,
+        usuario: Administrador,
+        codigo: Annotated[str, Form()] = "",
+        entregues_confirmados: Annotated[int, Form()] = 0,
+    ) -> Response:
+        with recursos.sessoes() as sessao:
+            confere = obter(sessao, IntegracaoCliente, cliente_id).codigo == codigo.strip()
+        if not confere:
+            return tela(request, usuario, cliente_id, ["O código digitado não é o deste cliente."])
+        excluir_cliente(recursos, cliente_id, usuario.login, entregues_confirmados)
+        return redirecionar("/cadastros")
 
 
 def _rotas_origens(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # noqa: ANN001

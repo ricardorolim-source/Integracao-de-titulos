@@ -42,6 +42,7 @@ from ..modelos import (
 from ..pacotes import conteudo
 from ..processamento import avaliar, avisos_de_homologacao
 from ..usuarios import autenticar
+from .batimento import rotas_batimento
 from .cadastros import rotas_cadastros
 from .consultas import LINHAS_POR_LISTA, rotas_consultas
 from .execucoes import rotas_execucoes
@@ -74,6 +75,8 @@ ROTULOS = {
     "IMPORTACAO_INFORMADA": "Importação informada",
     "SITUACAO_ALTERADA": "Situação alterada",
     "CSV_BAIXADO": "CSV baixado",
+    "BATIMENTO_SOLICITADO": "Batimento solicitado",
+    "BATIMENTO_BAIXADO": "Arquivo do batimento baixado",
 }
 LINHAS_PREVIA = 20
 ETAPAS_POR_PAGINA = 200
@@ -137,6 +140,7 @@ def criar_app(recursos: Recursos) -> FastAPI:
     app.include_router(rotas_painel(recursos, pagina, _rotulo))
     app.include_router(rotas_consultas(recursos, pagina, _rotulo))
     app.include_router(rotas_execucoes(recursos, pagina))
+    app.include_router(rotas_batimento(recursos, pagina))
     app.include_router(rotas_cadastros(recursos, pagina))
     app.include_router(rotas_layouts(recursos, pagina))
     return app

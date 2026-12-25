@@ -11,3 +11,8 @@ __pycache__/
 *.log
 # Arquivo temporário do SQLite, recriado sozinho.
 *.db-shm
+# Batimento: arquivos reais recebidos e gerados. Só a estrutura de pastas vai para o repositório.
+/input/*/*
+/output/*
+!/input/*/.gitkeep
+!/output/.gitkeep

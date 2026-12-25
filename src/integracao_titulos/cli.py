@@ -18,6 +18,7 @@ from sqlalchemy import Engine, inspect, select, true
 from .ambiente import Ambiente
 from .armazenamento import Armazenamento
 from .banco import criar_motor, criar_sessoes, gerar_ddl_sqlserver
+from .batimento.rotina import Opcoes, executar_batimento
 from .cadastro import ler_origem, publicar
 from .captura import Recursos
 from .conectores import criar_conector
@@ -160,6 +161,18 @@ def _agendador(args: argparse.Namespace, ambiente: Ambiente) -> None:
     executar_continuamente(recursos, parar)
 
 
+def _batimento(args: argparse.Namespace, ambiente: Ambiente) -> None:
+    opcoes = Opcoes(args.confirmar_data, args.autorizar_inclusao, args.autorizar_devolucao, args.refazer)
+    resumo = executar_batimento(ambiente, args.data, opcoes, print)
+    for nome, quantidade in resumo.numeros.items():
+        print(f"  {nome}: {quantidade}")
+    for aviso in resumo.avisos:
+        print(f"AVISO: {aviso}")
+    print(f"Arquivos em {ambiente.batimento_saida / resumo.dia} (contêm dados pessoais sem máscara):")
+    for arquivo in resumo.arquivos:
+        print(f"  {arquivo.caminho} ({arquivo.linhas} linhas)")
+
+
 def _painel(args: argparse.Namespace, ambiente: Ambiente) -> None:
     from .web.app import criar_app
 
@@ -213,6 +226,16 @@ def _montar_argumentos() -> argparse.ArgumentParser:
     comando("executar", _executar, "enfileira uma execução manual").add_argument("codigo")
     agendador = comando("agendador", _agendador, "processa agendas e fila continuamente")
     agendador.add_argument("--uma-vez", action="store_true", help="executa um ciclo e termina")
+    batimento = comando("batimento", _batimento, "faz o batimento da VIC de um dia, sem usar o banco")
+    batimento.add_argument("--data", type=date.fromisoformat, default=date.today(), help="AAAA-MM-DD")
+    batimento.add_argument(
+        "--confirmar-data", action="store_true", help="aceita a base da VIC gravada em outro dia"
+    )
+    batimento.add_argument("--autorizar-inclusao", action="store_true", help="aceita inclusão fora do normal")
+    batimento.add_argument(
+        "--autorizar-devolucao", action="store_true", help="aceita devolução fora do normal"
+    )
+    batimento.add_argument("--refazer", action="store_true", help="gera de novo e guarda a pasta anterior")
     painel = comando("painel", _painel, "inicia o painel web")
     painel.add_argument("--host", default="127.0.0.1")
     painel.add_argument("--porta", type=int, default=8080)

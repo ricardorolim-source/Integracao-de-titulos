@@ -36,7 +36,7 @@ def ler_delimitado(caminho: Path, leitura: LeituraDelimitada, limites: Limites) 
 
     csv.field_size_limit(TAMANHO_MAXIMO_CELULA)
     separadores = len(leitura.colunas) - 1 if juntar else 0
-    linhas = _Linhas(fluxo, leitura.delimitador, separadores)
+    linhas = LinhasJuntadas(fluxo, leitura.delimitador, separadores)
     leitor = csv.reader(
         linhas,
         delimiter=leitura.delimitador,
@@ -75,7 +75,7 @@ def ler_delimitado(caminho: Path, leitura: LeituraDelimitada, limites: Limites) 
     return registros
 
 
-class _Linhas:
+class LinhasJuntadas:
     """Entrega as linhas ao leitor de CSV e conta as linhas físicas consumidas.
 
     Uma linha encerrada só por LF e com menos de `separadores` delimitadores está partida no meio de

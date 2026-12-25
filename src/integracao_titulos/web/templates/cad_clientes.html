@@ -8,10 +8,10 @@
 {% if clientes or secao.listagem.resumo %}<div id="lista">{{ filtro(secao, false) }}</div>{% endif %}
 {% if clientes %}
 <div class="rolagem"><table>
-<thead><tr>{{ cabecalhos(secao) }}</tr></thead>
+<thead><tr>{{ cabecalhos(secao) }}<th>Ação</th></tr></thead>
 <tbody>
 {% for c in clientes %}
-<tr><td><a href="/cadastros/clientes/{{ c.id }}">{{ c.nome }}</a></td><td>{{ c.codigo }}</td><td class="num">{{ c.pessoas_id }}</td><td>{{ "Ativo" if c.ativo else "Inativo" }}</td><td class="num">{{ c.origens|selectattr("ativo")|list|length }}</td><td class="num">{{ c.layouts|map(attribute="nome")|unique|list|length }}</td><td class="num">{{ c.rascunhos|length }}</td></tr>
+<tr><td><a href="/cadastros/clientes/{{ c.id }}">{{ c.nome }}</a></td><td>{{ c.codigo }}</td><td class="num">{{ c.pessoas_id }}</td><td>{{ "Ativo" if c.ativo else "Inativo" }}</td><td class="num">{{ c.origens|selectattr("ativo")|list|length }}</td><td class="num">{{ c.layouts|map(attribute="nome")|unique|list|length }}</td><td class="num">{{ c.rascunhos|length }}</td><td><a href="/cadastros/clientes/{{ c.id }}/excluir">Excluir</a></td></tr>
 {% endfor %}
 </tbody></table></div>
 {% elif secao.listagem.resumo %}<p>Nenhum cliente encontrado com este filtro.</p>

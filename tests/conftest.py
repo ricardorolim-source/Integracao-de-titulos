@@ -108,6 +108,8 @@ def recursos(tmp_path: Path):
         _env_file=None,
         banco_url=f"sqlite:///{(tmp_path / 'teste.db').as_posix()}",
         dados_dir=tmp_path / "dados",
+        batimento_entrada=tmp_path / "input",
+        batimento_saida=tmp_path / "output",
     )
     motor = criar_motor(ambiente.banco_url)
     Base.metadata.create_all(motor)

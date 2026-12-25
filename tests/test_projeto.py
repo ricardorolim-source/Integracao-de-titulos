@@ -102,9 +102,10 @@ def test_atualizacao_do_banco_cria_a_mesma_tabela_do_script_completo():
     assert "CHECK (Perfil IN ('CONSULTA', 'OPERADOR', 'ADMINISTRADOR'))" in completo
 
 
-def test_script_de_acompanhamento_cria_a_mesma_tabela_do_script_completo():
+@pytest.mark.parametrize("nome", ["004_acompanhar_execucoes.sql", "005_batimento.sql"])
+def test_script_de_atualizacao_cria_a_mesma_tabela_do_script_completo(nome):
     completo = (RAIZ / "sql" / "001_criar_tabelas.sql").read_text("utf-8")
-    atualizacao = (RAIZ / "sql" / "004_acompanhar_execucoes.sql").read_text("utf-8")
+    atualizacao = (RAIZ / "sql" / nome).read_text("utf-8")
     comandos = atualizacao[atualizacao.index("CREATE TABLE") :].strip().split("\nGO")
     assert len([c for c in comandos if c.strip()]) == 2
     assert all(c.strip() in completo for c in comandos)
@@ -131,3 +132,10 @@ def test_sql_server_desatualizado_pede_o_script(monkeypatch):
     monkeypatch.setattr(cli, "inspect", lambda _motor: SimpleNamespace(get_table_names=lambda: presentes))
     with pytest.raises(ErroOperacao, match="IntegracaoExecucaoEtapas"):
         cli._conferir_tabelas(motor)
+
+
+def test_batimento_pela_linha_de_comando(executar_cli, monkeypatch, tmp_path):
+    monkeypatch.setenv("INTEG_BATIMENTO_ENTRADA", str(tmp_path / "input"))
+    monkeypatch.setenv("INTEG_BATIMENTO_SAIDA", str(tmp_path / "output"))
+    codigo, texto = executar_cli("batimento", "--data", "2026-12-23")
+    assert codigo == 1 and "ENTRADA_AUSENTE" in texto

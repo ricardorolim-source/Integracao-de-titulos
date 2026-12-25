@@ -406,6 +406,33 @@ class IntegracaoSaida(Base):
     processamento: Mapped[IntegracaoProcessamento] = relationship(back_populates="saida")
 
 
+class IntegracaoBatimento(Base):
+    """Pedido de batimento da VIC e o resultado. O resumo só tem quantidades, avisos e nomes de arquivo."""
+
+    __tablename__ = "IntegracaoBatimentos"
+    __table_args__ = (_dominio("Status", StatusExecucao, "CK_IntegracaoBatimentos_Status"),)
+
+    id: Mapped[int] = mapped_column("IntegracaoBatimento_ID", Integer, primary_key=True)
+    dia: Mapped[date] = mapped_column("Dia", Date, index=True)
+    status: Mapped[str] = mapped_column("Status", String(30), default=StatusExecucao.AGUARDANDO)
+    confirmar_data: Mapped[bool] = mapped_column("ConfirmarData", Boolean, default=False)
+    autorizar_inclusao: Mapped[bool] = mapped_column("AutorizarInclusao", Boolean, default=False)
+    autorizar_devolucao: Mapped[bool] = mapped_column("AutorizarDevolucao", Boolean, default=False)
+    refazer: Mapped[bool] = mapped_column("Refazer", Boolean, default=False)
+    solicitado_por: Mapped[str] = mapped_column("SolicitadoPor", Unicode(100))
+    criado_em: Mapped[datetime] = mapped_column("CriadoEm", DataHora, default=agora)
+    inicio_em: Mapped[datetime | None] = mapped_column("InicioEm", DataHora)
+    sinal_em: Mapped[datetime | None] = mapped_column("SinalEm", DataHora)
+    fim_em: Mapped[datetime | None] = mapped_column("FimEm", DataHora)
+    etapa: Mapped[str | None] = mapped_column("Etapa", Unicode(200))
+    mensagem: Mapped[str | None] = mapped_column("Mensagem", UnicodeText)
+    resumo_json: Mapped[str | None] = mapped_column("ResumoJson", UnicodeText)
+
+    @property
+    def ativo(self) -> bool:
+        return self.status in (StatusExecucao.AGUARDANDO, StatusExecucao.EXECUTANDO)
+
+
 class IntegracaoHistorico(Base):
     __tablename__ = "IntegracaoHistorico"
 

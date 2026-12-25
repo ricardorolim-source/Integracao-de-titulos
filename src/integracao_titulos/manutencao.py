@@ -1,7 +1,7 @@
 """Manutenção dos cadastros pelo painel. Usa as mesmas validações da publicação por YAML.
 
-Nada é apagado: clientes e origens são desativados, e versões de layout nunca mudam. Quem chama
-é responsável pelo commit.
+Aqui nada é apagado: clientes e origens são desativados, e versões de layout nunca mudam. A exclusão
+de um cliente inteiro fica em exclusao.py. Quem chama é responsável pelo commit.
 """
 
 import json

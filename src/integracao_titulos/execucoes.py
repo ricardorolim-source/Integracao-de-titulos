@@ -1,6 +1,7 @@
 """Cancelamento e exclusão de execuções."""
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -144,19 +145,25 @@ def excluir(recursos: Recursos, execucao_id: int, usuario: str) -> None:
             "EXECUCAO_EM_USO", "Outra execução passou a usar estes arquivos. Abra a tela de novo."
         ) from erro
     # Só depois da confirmação no banco: se ela falhasse, os registros apontariam para arquivos apagados.
-    restantes = 0
-    for caminho in caminhos:
-        try:
-            recursos.armazenamento.apagar(caminho)
-        except OSError as erro:
-            restantes += 1
-            log.error("execucao=%s não apagou %s: %s", execucao_id, caminho, type(erro).__name__)
+    restantes = apagar_do_disco(recursos, caminhos, f"execucao={execucao_id}")
     if restantes:
         raise ErroOperacao(
             "ARQUIVOS_RESTANTES",
             f"A execução foi excluída, mas {restantes} item(ns) não puderam ser apagados do disco. "
             "O registro do painel mostra os caminhos.",
         )
+
+
+def apagar_do_disco(recursos: Recursos, caminhos: Iterable[str], dono: str) -> int:
+    """Apaga o que conseguir e devolve quantos itens restaram."""
+    restantes = 0
+    for caminho in caminhos:
+        try:
+            recursos.armazenamento.apagar(caminho)
+        except OSError as erro:
+            restantes += 1
+            log.error("%s não apagou %s: %s", dono, caminho, type(erro).__name__)
+    return restantes
 
 
 def _excluir_registros(
