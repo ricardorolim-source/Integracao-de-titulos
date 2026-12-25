@@ -1,0 +1,42 @@
+{
+  "execucao_id": 7,
+  "arquivo": {
+    "id": 3,
+    "nome": "candiotto.csv",
+    "sha256": "264a6f57e89320c23ff88f135ed011fbb0598b7a52252d4fefb98b968c8b80ea"
+  },
+  "layout": {
+    "nome": "candiotto_csv",
+    "versao": 7,
+    "hash": "2d3dc48be24869b02a0b611f4ea6c2c9a160f4fc115dbf8c05b29cc2eab2d595"
+  },
+  "contrato_csv": {
+    "delimitador": ";",
+    "codificacao": "utf-8",
+    "bom": false,
+    "cabecalho": true,
+    "aspas": "minimas",
+    "quebra_linha": "crlf",
+    "nulo": "",
+    "homologado": true
+  },
+  "status": "PROCESSADO",
+  "contagens": {
+    "lidos": 1249484,
+    "aceitos": 1248812,
+    "rejeitados": 35,
+    "descartados": 637
+  },
+  "saida": {
+    "arquivo": "TITULORECEBER_Vick_7_3.csv",
+    "sha256": "1008f23201af038611df9d2a7a6c888fbf13668fb8326af26cdc9829a173be6e"
+  },
+  "avisos": [],
+  "gerado_em_utc": "2026-12-25T17:57:47",
+  "lista_exclusao": {
+    "arquivo": "Blacklist_VIC_2026-12-18.xlsx",
+    "sha256": "c4f0bfac86dca0c0d1e2539999c096cb28eda06c47a74f11a34241f03a316dac",
+    "clientes": 16,
+    "retirados": 637
+  }
+}

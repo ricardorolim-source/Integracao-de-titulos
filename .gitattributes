@@ -1,0 +1,9 @@
+# Guardados byte a byte: o sistema confere o SHA-256 dos arquivos.
+dados/** -text
+exemplos/entrada/** -text
+# Arquivos grandes ou binários vão pelo Git LFS.
+dados/**/*.csv filter=lfs diff=lfs merge=lfs -text
+dados/*.db filter=lfs diff=lfs merge=lfs -text
+dados/*.db-wal filter=lfs diff=lfs merge=lfs -text
+exemplos/**/*.csv filter=lfs diff=lfs merge=lfs -text
+exemplos/**/*.xlsx filter=lfs diff=lfs merge=lfs -text

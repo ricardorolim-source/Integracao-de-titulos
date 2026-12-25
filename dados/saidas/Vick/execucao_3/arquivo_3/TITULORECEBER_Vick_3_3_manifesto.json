@@ -1,0 +1,36 @@
+{
+  "execucao_id": 3,
+  "arquivo": {
+    "id": 3,
+    "nome": "candiotto.csv",
+    "sha256": "264a6f57e89320c23ff88f135ed011fbb0598b7a52252d4fefb98b968c8b80ea"
+  },
+  "layout": {
+    "nome": "candiotto_csv",
+    "versao": 3,
+    "hash": "8485ce7b6813b70e79f15dbb91c1d805b001cf77f8541c105c9948209723b0b7"
+  },
+  "contrato_csv": {
+    "delimitador": ";",
+    "codificacao": "utf-8",
+    "bom": false,
+    "cabecalho": true,
+    "aspas": "minimas",
+    "quebra_linha": "crlf",
+    "nulo": "",
+    "homologado": true
+  },
+  "status": "PROCESSADO",
+  "contagens": {
+    "lidos": 1249828,
+    "aceitos": 1248915,
+    "rejeitados": 913,
+    "descartados": 0
+  },
+  "saida": {
+    "arquivo": "TITULORECEBER_Vick_3_3.csv",
+    "sha256": "ac00cdf8559d8d3afa776a2f7e74e893226e38a078e82f717d7e6ba69c938fb6"
+  },
+  "avisos": [],
+  "gerado_em_utc": "2026-12-25T13:54:43"
+}
