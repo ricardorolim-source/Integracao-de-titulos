@@ -1,6 +1,5 @@
 """Artefatos entregues com o projeto: DDL, exemplo, linha de comando e credenciais."""
 
-import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -16,8 +15,24 @@ from integracao_titulos.modelos import Base
 
 RAIZ = Path(__file__).parent.parent
 EXEMPLO = RAIZ / "exemplos" / "cliente_exemplo.yaml"
-# Cópia própria: a pasta exemplos/entrada é usada para experimentar a aplicação.
-CSV_EXEMPLO = RAIZ / "tests" / "dados" / "titulos_exemplo.csv"
+# Fictício: 3 linhas válidas, 2 inválidas (documento e vencimento) e 1 descartada (CANCELADO).
+CSV_EXEMPLO = """\
+NOME;TIPO;DOCUMENTO;CONTRATO;PARCELA;VALOR;VENCIMENTO;EMAIL;CELULAR;CEP;SITUACAO
+Pessoa Fictícia Um;F;529.982.247-25;1001;1;1.234,56;10/01/2027;um@example.com;(11) 90000-0001;01001-000;ABERTO
+Empresa Fictícia Ltda;J;11.222.333/0001-81;1002;1;R$ 890,00;15/01/2027;;(11) 90000-0002;01310-100;ABERTO
+Pessoa Fictícia Dois;F;111.111.111-11;1003;1;50,00;20/01/2027;dois@example.com;;04538-132;ABERTO
+Pessoa Fictícia Três;F;390.533.447-05;1004;1;75,10;31/02/2027;tres@example.com;;04538-132;ABERTO
+Pessoa Fictícia Quatro;F;390.533.447-05;1005;1;75,10;25/01/2027;invalido;;04538-132;ABERTO
+Pessoa Fictícia Cinco;F;390.533.447-05;1006;1;10,00;25/01/2027;;;04538-132;CANCELADO
+"""
+
+
+@pytest.fixture
+def csv_exemplo(tmp_path):
+    caminho = tmp_path / "entrada" / "titulos_exemplo.csv"
+    caminho.parent.mkdir()
+    caminho.write_text(CSV_EXEMPLO, "utf-8")
+    return caminho
 
 
 @pytest.fixture
@@ -43,23 +58,20 @@ def test_script_sql_esta_em_dia_com_os_modelos():
     assert "TITULORECEBER" not in ddl  # sem FK para a staging, conforme o levantamento
 
 
-def test_exemplo_pela_linha_de_comando(executar_cli, tmp_path):
+def test_exemplo_pela_linha_de_comando(executar_cli, csv_exemplo, tmp_path):
     destino = tmp_path / "saida.csv"
-    codigo, texto = executar_cli("testar", EXEMPLO, CSV_EXEMPLO, "--saida", destino)
+    codigo, texto = executar_cli("testar", EXEMPLO, csv_exemplo, "--saida", destino)
     assert codigo == 0
     assert "Lidos: 6 | Válidos: 3 | Inválidos: 2 | Descartados: 1" in texto
     assert len(destino.read_text("utf-8").splitlines()) == 4
 
 
-def test_ciclo_completo_pela_linha_de_comando(executar_cli, tmp_path):
-    entrada = tmp_path / "entrada"
-    entrada.mkdir()
-    shutil.copy(CSV_EXEMPLO, entrada)
+def test_ciclo_completo_pela_linha_de_comando(executar_cli, csv_exemplo, tmp_path):
     config = tmp_path / "cliente.yaml"
     texto_yaml = EXEMPLO.read_text("utf-8")
     assert "caminho: exemplos/entrada" in texto_yaml
     config.write_text(
-        texto_yaml.replace("caminho: exemplos/entrada", f"caminho: {entrada.as_posix()}"), "utf-8"
+        texto_yaml.replace("caminho: exemplos/entrada", f"caminho: {csv_exemplo.parent.as_posix()}"), "utf-8"
     )
     assert executar_cli("criar-banco")[0] == 0
     assert executar_cli("publicar", config)[0] == 0
