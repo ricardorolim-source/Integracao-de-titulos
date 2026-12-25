@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "macros.html" import situacao, ocorrencias, contagens %}
+{% block titulo %}{{ arquivo.nome }}{% endblock %}
+{% block conteudo %}
+<h1>{{ arquivo.nome }} {{ situacao(arquivo.status) }}</h1>
+<p>{{ arquivo.integracao.nome }} · recebido em {{ arquivo.recebido_em|data }} · {{ arquivo.tamanho }} bytes · <a href="/execucoes/{{ arquivo.execucao_id }}">execução {{ arquivo.execucao_id }}</a></p>
+<p class="nota">SHA-256{% if arquivo.nome.lower().endswith(".zip") %} do arquivo dentro do ZIP{% endif %} <code>{{ arquivo.hash_sha256 }}</code></p>
+{% if arquivo.mensagem %}<p class="mensagem">{{ arquivo.mensagem }}</p>{% endif %}
+{% if processamentos %}
+<h2>Processamentos</h2>
+<div class="rolagem"><table>
+<thead><tr><th>Execução</th><th>Layout</th><th>Situação</th><th class="num">Lidos</th><th class="num">Aceitos</th><th class="num">Rejeitados</th><th class="num">Descartados</th><th>Documentos</th></tr></thead>
+<tbody>
+{% for p in processamentos %}
+<tr><td><a href="/execucoes/{{ p.execucao_id }}">{{ p.execucao_id }}</a></td>{{ contagens(p) }}
+<td>{% if p.caminho_rejeicoes %}<a href="/processamentos/{{ p.id }}/rejeicoes">Rejeições</a> {% endif %}{% if p.caminho_manifesto %}<a href="/processamentos/{{ p.id }}/manifesto">Manifesto</a>{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% if arquivo.duplicado_de_id %}
+<p><a href="/arquivos/{{ arquivo.duplicado_de_id }}">Abrir o arquivo original</a></p>
+{% elif usuario.pode_operar %}
+<h2>Reprocessar</h2>
+<form method="post" action="/arquivos/{{ arquivo.id }}/reprocessar" class="cartao">
+  <label>Layout
+    <select name="layout_id"><option value="">Identificar automaticamente</option>
+    {% for l in layouts %}<option value="{{ l.id }}">{{ l.nome }} v{{ l.versao }}</option>{% endfor %}</select>
+  </label>
+  <label>Motivo <input name="motivo" maxlength="500" required></label>
+  {% if importado %}<label class="marcar"><input type="checkbox" name="confirmar_reimportacao" value="true" required> Este arquivo já foi importado ou teve o CSV baixado. Confirmo que uma nova carga é necessária.</label>{% endif %}
+  <button>Reprocessar</button>
+</form>
+{% endif %}
+{% if erros %}
+<h2>Ocorrências do último processamento</h2>
+{{ ocorrencias(erros) }}
+{% if erros|length == limite %}<p class="nota">São exibidas as {{ limite }} primeiras. A lista completa está no relatório de rejeições.</p>{% endif %}
+{% endif %}
+{% endblock %}

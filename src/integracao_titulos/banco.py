@@ -1,0 +1,80 @@
+"""Conexão com o banco (SQL Server em produção; SQLite para desenvolvimento e testes)."""
+
+import unicodedata
+from pathlib import Path
+
+from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.dialects import mssql
+from sqlalchemy.engine import make_url
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.schema import AddConstraint, CreateIndex, CreateTable, ForeignKeyConstraint
+
+from .modelos import Base
+
+# Sem ela, o SQLite põe "Ágil" depois de "Zebra". O SQL Server já ordena pela colação do banco.
+ORDEM_ALFABETICA_SQLITE = "alfabetica"
+
+type Sessoes = sessionmaker[Session]
+
+
+def _chave_alfabetica(texto: str) -> str:
+    decomposto = unicodedata.normalize("NFD", texto.casefold())
+    return "".join(c for c in decomposto if not unicodedata.combining(c))
+
+
+def _comparar(a: str, b: str) -> int:
+    chave_a, chave_b = _chave_alfabetica(a), _chave_alfabetica(b)
+    return (chave_a > chave_b) - (chave_a < chave_b)
+
+
+def _minusculas(valor: object) -> object:
+    return valor.lower() if isinstance(valor, str) else valor
+
+
+def criar_motor(url: str) -> Engine:
+    endereco = make_url(url)
+    if endereco.get_backend_name() != "sqlite":
+        return create_engine(endereco, pool_pre_ping=True)
+
+    if endereco.database:
+        Path(endereco.database).parent.mkdir(parents=True, exist_ok=True)
+    motor = create_engine(endereco, connect_args={"timeout": 30})
+
+    @event.listens_for(motor, "connect")
+    def _configurar_sqlite(conexao, _registro) -> None:  # noqa: ANN001
+        conexao.execute("PRAGMA foreign_keys = ON")
+        conexao.execute("PRAGMA journal_mode = WAL")
+        # O lower() do SQLite ignora letras acentuadas; o do SQL Server, não.
+        conexao.create_function("lower", 1, _minusculas, deterministic=True)
+        conexao.create_collation(ORDEM_ALFABETICA_SQLITE, _comparar)
+
+    return motor
+
+
+def criar_sessoes(motor: Engine) -> Sessoes:
+    return sessionmaker(motor, expire_on_commit=False)
+
+
+def gerar_ddl_sqlserver() -> str:
+    """DDL T-SQL gerado dos modelos, para revisão e execução pelo DBA."""
+    dialeto = mssql.dialect(deprecate_large_types=True)
+    dialeto.server_version_info = (13, 0)  # SQL Server 2016: usa DATE em vez de DATETIME.
+    comandos: list[str] = []
+    adiadas: list[ForeignKeyConstraint] = []
+    for tabela in Base.metadata.sorted_tables:
+        comandos.append(str(CreateTable(tabela).compile(dialect=dialeto)).strip())
+        indices = sorted(tabela.indexes, key=lambda i: str(i.name))
+        comandos += [str(CreateIndex(i).compile(dialect=dialeto)).strip() for i in indices]
+        adiadas += [c for c in tabela.foreign_key_constraints if c.use_alter]
+    comandos += [str(AddConstraint(c).compile(dialect=dialeto)).strip() for c in adiadas]
+    linhas = [linha.rstrip() for c in comandos for linha in (*c.splitlines(), "GO", "")]
+    cabecalho = [
+        "-- Gerado por: integracao gerar-ddl. Não edite à mão; altere modelos.py e gere de novo.",
+        "-- Os índices filtrados exigem QUOTED_IDENTIFIER ON.",
+        "SET QUOTED_IDENTIFIER ON;",
+        "SET ANSI_NULLS ON;",
+        "SET XACT_ABORT ON;",
+        "GO",
+        "",
+    ]
+    return "\n".join([*cabecalho, *linhas]).rstrip() + "\n"

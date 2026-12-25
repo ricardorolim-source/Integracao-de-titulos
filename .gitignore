@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.egg-info/
+.coverage
+.pytest_cache/
+.ruff_cache/
+/dados/
+.env
+
+# Dados reais de clientes: nunca vão para o repositório.
+exemplos/*
+!exemplos/cliente_exemplo.yaml
+*.db
+*.db-*
+*.zip
+*.log
+.env.*
+!.env.example

@@ -1,0 +1,102 @@
+# Exemplo com dados fictícios. Copie e adapte para cada integração.
+codigo: cliente-exemplo
+nome: Cliente de exemplo - carteira A
+pessoas_id: 1            # Pessoas_ID do cliente no cadastro existente
+
+origens:
+  - nome: pasta-local
+    tipo: diretorio
+    caminho: exemplos/entrada
+    mascaras: ["titulos_*.csv"]
+    estabilidade_segundos: 2
+# Exemplo de SFTP (senha gravada com: integracao segredo cliente-exemplo-sftp)
+# - nome: sftp-cliente
+#   tipo: sftp
+#   host: sftp.exemplo.com.br
+#   usuario: integracao
+#   credencial_ref: cliente-exemplo-sftp
+#   chave_host_sha256: "SHA256:..."      # ssh-keyscan host | ssh-keygen -lf -
+#   pasta: /saida
+#   mascaras: ["*.csv"]
+
+agendamento:
+  cron: "0 7,13 * * 1-5"  # 7h e 13h, de segunda a sexta
+  fuso: America/Sao_Paulo
+
+# PENDENTE: valores sugeridos no levantamento. Confirmar com o responsável pelo importador
+# e só então mudar homologado para true.
+destino:
+  delimitador: ";"
+  codificacao: utf-8
+  bom: false
+  cabecalho: true
+  aspas: minimas
+  quebra_linha: crlf
+  nulo: ""
+  homologado: false
+
+layouts:
+  - nome: titulos-csv
+    versao: 1
+    vigencia_inicio: 2026-01-01
+    identificacao:
+      extensoes: [csv]
+      nomes: ["titulos_*"]
+    leitura:
+      formato: delimitado
+      delimitador: ";"
+      codificacao: utf-8
+      cabecalho: true
+      colunas: [NOME, TIPO, DOCUMENTO, CONTRATO, PARCELA, VALOR, VENCIMENTO, EMAIL, CELULAR, CEP, SITUACAO]
+    rejeicao: parcial      # parcial ou total; não há valor padrão, a decisão é explícita por layout
+    descartes:
+      - {coluna: SITUACAO, operador: igual, valores: [CANCELADO]}
+    chave_negocio: [ENT_CNPJ_CPF, TIT_NUMERO]
+    campos:
+      ENT_NOME:
+        fonte: {coluna: NOME}
+        obrigatorio: true
+        regras: [{tipo: normalizar_espacos}, {tipo: maiusculas}]
+      ENT_CNPJ_CPF:
+        fonte: {coluna: DOCUMENTO}
+        obrigatorio: true
+        regras:
+          - {tipo: documento}
+          - tipo: condicional
+            se: {coluna: TIPO, operador: igual, valores: [F]}
+            entao: [{tipo: cpf_cnpj, aceitar: cpf}]
+            senao: [{tipo: cpf_cnpj, aceitar: cnpj}]
+      ENT_INSC_MUNICIPAL_RG: {fonte: {vazio: true}}
+      TIT_NUMERO:
+        fonte: {composicao: {partes: [{coluna: CONTRATO}, {coluna: PARCELA}], separador: "-", nulos: rejeitar}}
+        obrigatorio: true
+      TIT_VALOR:
+        fonte: {coluna: VALOR}
+        obrigatorio: true
+        regras: [{tipo: valor, decimal: ",", saida_decimal: ".", minimo: "0.01"}]
+      TIT_VENCIMENTO:
+        fonte: {coluna: VENCIMENTO}
+        obrigatorio: true
+        regras: [{tipo: data, formatos: ["%d/%m/%Y"], saida: "%Y-%m-%d"}]
+      ENT_EMAIL:
+        fonte: {coluna: EMAIL}
+        regras: [{tipo: trim}, {tipo: minusculas}, {tipo: email, severidade: AVISO}]
+      ENT_FONE: {fonte: {vazio: true}}
+      ENT_CELULAR:
+        fonte: {coluna: CELULAR}
+        regras: [{tipo: somente_digitos}]
+      ENT_CELULAR2: {fonte: {vazio: true}}
+      ENT_CEP:
+        fonte: {coluna: CEP}
+        regras: [{tipo: somente_digitos}, {tipo: completar_zeros, tamanho: 8}]
+      # PENDENTE: os dois componentes, a ordem e o separador não foram confirmados. Quando forem:
+      #   fonte: {composicao: {partes: [{destino: CAMPO_A}, {destino: CAMPO_B}], separador: "", nulos: rejeitar}}
+      CONCATENATION: {fonte: {vazio: true}}
+      # PENDENTE: significado e diferença entre os dois campos não confirmados.
+      PES_EST_CIVIL: {fonte: {vazio: true}}
+      PES_SEXO: {fonte: {vazio: true}}
+      PES_EST_CIVIL1: {fonte: {vazio: true}}
+      PES_RENDA: {fonte: {vazio: true}}
+      ENT_COMPLEMENTO: {fonte: {vazio: true}}
+      ENT_LOGRADOURO: {fonte: {vazio: true}}
+      PES_PROFISSAO: {fonte: {vazio: true}}

@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block titulo %}Entrar{% endblock %}
+{% block conteudo %}
+<form method="post" action="/login" class="cartao estreito">
+  <h1>Integração de títulos</h1>
+  {% if falhou %}<p class="alerta" role="alert">Usuário ou senha incorretos.</p>{% endif %}
+  <label>Usuário <input name="login" autocomplete="username" required autofocus></label>
+  <label>Senha <input name="senha" type="password" autocomplete="current-password" required></label>
+  <button>Entrar</button>
+</form>
+{% endblock %}

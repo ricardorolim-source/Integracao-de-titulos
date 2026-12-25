@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "macros.html" import cabecalhos, contagem, filtro, situacao %}
+{% block titulo %}Painel{% endblock %}
+{% block cabeca %}{% if ha_ativas and not (secao_integracoes.aberta or secao_execucoes.aberta) %}<meta http-equiv="refresh" content="10;url={{ secao_execucoes.url_atualizar }}">{% endif %}{% endblock %}
+{% block conteudo %}
+<h1>Painel</h1>
+<dl class="totais">
+{% for nome, total in totais.items() %}<div><dt>{{ nome }}</dt><dd>{{ total }}</dd></div>{% endfor %}
+</dl>
+<h2 id="integracoes">Integrações</h2>
+{% if integracoes or secao_integracoes.listagem.resumo %}{{ filtro(secao_integracoes, ha_ativas) }}{% endif %}
+{% if integracoes %}
+<div class="rolagem"><table>
+<thead><tr>{{ cabecalhos(secao_integracoes) }}<th>Ação</th></tr></thead>
+<tbody>
+{% for i in integracoes %}
+<tr>
+  <td>{{ i.nome }}{% if not i.ativo %} (inativa){% endif %}</td>
+  <td class="num">{{ i.pessoas_id }}</td>
+  <td>{% if i.ativo and i.agendamento and i.agendamento.ativo %}{{ i.agendamento.proxima_execucao|data }}{% else %}Somente manual{% endif %}</td>
+  <td>{% if i.destino.homologado %}Homologado{% else %}Não homologado{% endif %}</td>
+  <td>{% if i.ativo and usuario.pode_operar %}<form method="post" action="/integracoes/{{ i.id }}/executar"><button>Executar agora</button></form>{% else %}–{% endif %}</td>
+</tr>
+{% endfor %}
+</tbody></table></div>
+{% elif secao_integracoes.listagem.resumo %}<p>Nenhuma integração encontrada com este filtro.</p>
+{% else %}<p>Nenhuma integração cadastrada.{% if usuario.administra %} <a href="/cadastros/clientes/novo">Cadastrar a primeira</a>.{% endif %}</p>{% endif %}
+<h2 id="execucoes">Últimas execuções</h2>
+{% if execucoes or secao_execucoes.listagem.resumo %}{{ filtro(secao_execucoes, ha_ativas) }}{% endif %}
+{% if execucoes %}
+<div class="rolagem"><table>
+<thead><tr>{{ cabecalhos(secao_execucoes) }}{% if usuario.pode_operar %}<th>Ações</th>{% endif %}</tr></thead>
+<tbody>
+{% for e in execucoes %}
+<tr><td class="num"><a href="/execucoes/{{ e.id }}">{{ e.id }}</a></td><td><a href="/execucoes/{{ e.id }}">{{ e.integracao.nome }}</a></td><td>{{ e.tipo|rotulo }}</td><td>{{ situacao(e.status) }}{% if e.id in diagnosticos %}{% set d = diagnosticos[e.id] %}<br><span class="nota t-{{ d.saude|lower }}">{% if d.etapa and d.saude != "NORMAL" %}{{ "Parece parada" if d.saude == "PARADA" else "Etapa demorada" }}. Abra para ver.{% else %}{{ d.etapa or d.texto }}{% endif %}</span>{% endif %}</td><td>{{ e.criado_em|data }}</td><td>{{ e.fim_em|data }}</td><td>{{ e.solicitado_por }}</td>{% if usuario.pode_operar %}<td>{% if e.status in ("AGUARDANDO", "EXECUTANDO") and usuario.pode_operar %}<form method="post" action="/execucoes/{{ e.id }}/cancelar"><button class="secundario">Cancelar</button></form>{% elif e.status not in ("AGUARDANDO", "EXECUTANDO") and usuario.administra %}<a href="/execucoes/{{ e.id }}/excluir">Excluir</a>{% else %}–{% endif %}</td>{% endif %}</tr>
+{% endfor %}
+</tbody></table></div>
+{{ contagem(execucoes|length, total_execucoes) }}
+{% elif secao_execucoes.listagem.resumo %}<p>Nenhuma execução encontrada com este filtro.</p>
+{% else %}<p>Nenhuma execução ainda.</p>{% endif %}
+{% endblock %}

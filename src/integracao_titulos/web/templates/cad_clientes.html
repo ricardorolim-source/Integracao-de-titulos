@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% from "macros.html" import cabecalhos, filtro %}
+{% block titulo %}Cadastros{% endblock %}
+{% block conteudo %}
+<h1>Cadastros</h1>
+<p class="linha"><a href="/cadastros/clientes/novo">Novo cliente</a> <a href="/cadastros/usuarios">Usuários do painel</a></p>
+<h2>Clientes</h2>
+{% if clientes or secao.listagem.resumo %}<div id="lista">{{ filtro(secao, false) }}</div>{% endif %}
+{% if clientes %}
+<div class="rolagem"><table>
+<thead><tr>{{ cabecalhos(secao) }}</tr></thead>
+<tbody>
+{% for c in clientes %}
+<tr><td><a href="/cadastros/clientes/{{ c.id }}">{{ c.nome }}</a></td><td>{{ c.codigo }}</td><td class="num">{{ c.pessoas_id }}</td><td>{{ "Ativo" if c.ativo else "Inativo" }}</td><td class="num">{{ c.origens|selectattr("ativo")|list|length }}</td><td class="num">{{ c.layouts|map(attribute="nome")|unique|list|length }}</td><td class="num">{{ c.rascunhos|length }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% elif secao.listagem.resumo %}<p>Nenhum cliente encontrado com este filtro.</p>
+{% else %}<p>Nenhum cliente cadastrado.</p>{% endif %}
+{% endblock %}

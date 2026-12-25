@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "formulario.html" import entradas as campos, problemas, botao %}
+{% block titulo %}{{ cliente.nome }}{% endblock %}
+{% block conteudo %}
+<p><a href="/cadastros">Voltar aos cadastros</a></p>
+<h1>{{ cliente.nome }} <span class="situacao{% if cliente.ativo %} s-sucesso{% endif %}">{{ "Ativo" if cliente.ativo else "Inativo" }}</span></h1>
+{% if not cliente.ativo and pendencias %}
+{{ problemas(pendencias, "Antes de ativar este cliente:") }}
+{% else %}
+{{ botao("/cadastros/clientes/%d/situacao"|format(cliente.id), "Desativar cliente" if cliente.ativo else "Ativar cliente", {"ativo": "false" if cliente.ativo else "true"}, "secundario" if cliente.ativo else "") }}
+{% endif %}
+
+<h2>Dados do cliente</h2>
+{{ problemas(erros) }}
+<form method="post" class="cartao">
+<p class="nota">Código: {{ cliente.codigo }}</p>
+{{ campos(entradas) }}
+<button>Salvar</button>
+</form>
+
+<h2>Origens dos arquivos</h2>
+{% if origens %}
+<div class="rolagem"><table>
+<thead><tr><th>Nome</th><th>Tipo</th><th>Local</th><th>Arquivos</th><th>Situação</th><th>Ações</th></tr></thead>
+<tbody>
+{% for registro, o in origens %}
+<tr><td><a href="/cadastros/origens/{{ registro.id }}">{{ o.nome }}</a></td><td>{{ "Pasta" if o.tipo == "diretorio" else "SFTP" }}</td><td>{{ o.caminho if o.tipo == "diretorio" else o.host ~ ":" ~ o.pasta }}</td><td>{{ o.mascaras|join(", ") }}</td><td>{{ "Ativa" if registro.ativo else "Inativa" }}</td>
+<td>{{ botao("/cadastros/origens/%d/situacao"|format(registro.id), "Desativar" if registro.ativo else "Ativar", {"ativo": "false" if registro.ativo else "true"}) }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}<p>Nenhuma origem cadastrada.</p>{% endif %}
+<p class="linha"><a href="/cadastros/clientes/{{ cliente.id }}/origens/diretorio">Nova origem em pasta</a> <a href="/cadastros/clientes/{{ cliente.id }}/origens/sftp">Nova origem SFTP</a></p>
+
+<h2>Agenda</h2>
+<p>{% if agenda %}{% if agenda.cron %}Expressão cron <code>{{ agenda.cron }}</code>{% else %}A cada {{ agenda.intervalo_minutos }} minutos{% endif %} ({{ agenda.fuso }}). Próxima execução: {{ cliente.agendamento.proxima_execucao|data }}.{% else %}Execução somente manual.{% endif %} <a href="/cadastros/clientes/{{ cliente.id }}/agenda">Alterar agenda</a></p>
+
+<h2>CSV de saída</h2>
+<p>{{ "Contrato homologado." if contrato.homologado else "Contrato ainda não homologado com o importador." }} <a href="/cadastros/clientes/{{ cliente.id }}/destino">Alterar contrato</a></p>
+
+<h2>Layouts</h2>
+{% if cliente.rascunhos %}
+<div class="rolagem"><table>
+<thead><tr><th>Rascunho</th><th>Alterado por</th><th>Em</th></tr></thead>
+<tbody>{% for r in cliente.rascunhos %}<tr><td><a href="/cadastros/rascunhos/{{ r.id }}">{{ r.nome }}</a></td><td>{{ r.atualizado_por }}</td><td>{{ r.atualizado_em|data }}</td></tr>{% endfor %}</tbody>
+</table></div><br>
+{% endif %}
+{% if layouts %}
+<div class="rolagem"><table>
+<thead><tr><th>Versão publicada</th><th>Vale de</th><th>Até</th><th>Publicada</th></tr></thead>
+<tbody>{% for x in layouts %}<tr><td><a href="/cadastros/layouts/{{ x.id }}">{{ x.nome }} v{{ x.versao }}</a></td><td>{{ x.vigencia_inicio.strftime("%d/%m/%Y") }}</td><td>{{ x.vigencia_fim.strftime("%d/%m/%Y") if x.vigencia_fim else "–" }}</td><td>{{ x.criado_em|data }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% elif not cliente.rascunhos %}<p>Nenhum layout cadastrado.</p>{% endif %}
+<p><a href="/cadastros/clientes/{{ cliente.id }}/layouts/novo">Novo layout</a></p>
+
+<h2>Histórico</h2>
+<div class="rolagem"><table>
+<thead><tr><th>Quando</th><th>Quem</th><th>O quê</th></tr></thead>
+<tbody>{% for h in historico %}<tr><td>{{ h.ocorrido_em|data }}</td><td>{{ h.usuario }}</td><td>{{ h.evento|rotulo }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endblock %}

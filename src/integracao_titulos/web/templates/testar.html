@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "macros.html" import ocorrencias %}
+{% block titulo %}Testar arquivo{% endblock %}
+{% block conteudo %}
+<h1>Testar arquivo</h1>
+<p>Mostra o resultado do layout sem gravar nem gerar saída.</p>
+<form method="post" action="/testar" enctype="multipart/form-data" class="cartao">
+  <label>Layout <select name="layout_id" required>{% for id, nome in layouts %}<option value="{{ id }}"{% if id == layout_id %} selected{% endif %}>{{ nome }}</option>{% endfor %}</select></label>
+  <label>Arquivo <input type="file" name="arquivo" required></label>
+  <button>Testar</button>
+</form>
+{% if previa %}
+{% set r = previa.resultado %}
+<h2>Resultado</h2>
+<dl class="totais">
+<div><dt>Lidos</dt><dd>{{ r.lidos }}</dd></div><div><dt>Válidos</dt><dd>{{ r.aceitos|length }}</dd></div>
+<div><dt>Inválidos</dt><dd>{{ r.linhas_rejeitadas|length }}</dd></div><div><dt>Descartados</dt><dd>{{ r.descartados }}</dd></div>
+</dl>
+{% if previa.usa_lista %}<p>Dos descartados, {{ r.excluidos }} saíram pela lista de clientes a retirar.</p>{% endif %}
+{% if previa.bloqueado %}<p class="alerta">Este layout usa rejeição total: com registros inválidos, nenhum CSV seria gerado.</p>{% endif %}
+{% for aviso in previa.avisos %}<p class="mensagem">{{ aviso }}</p>{% endfor %}
+{% if previa.registros %}
+<h2>Primeiros registros válidos</h2>
+<div class="rolagem"><table>
+<thead><tr>{% for c in previa.registros[0] %}<th>{{ c }}</th>{% endfor %}</tr></thead>
+<tbody>{% for reg in previa.registros %}<tr>{% for v in reg.values() %}<td>{{ v if v is not none else "–" }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% if previa.ocorrencias %}<h2>Ocorrências</h2>{{ ocorrencias(previa.ocorrencias) }}{% endif %}
+{% endif %}
+{% endblock %}

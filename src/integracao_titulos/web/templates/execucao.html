@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "macros.html" import situacao, contagens %}
+{% block titulo %}Execução {{ execucao.id }}{% endblock %}
+{% block cabeca %}{% if diagnostico %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
+{% block conteudo %}
+<h1>Execução {{ execucao.id }} {{ situacao(execucao.status) }}</h1>
+<p>{{ execucao.integracao.nome }} · {{ execucao.tipo|rotulo }} · solicitada por {{ execucao.solicitado_por }}</p>
+<p>Pedida: {{ execucao.criado_em|data }} · Início: {{ execucao.inicio_em|data }} · Fim: {{ execucao.fim_em|data }}</p>
+{% if execucao.motivo %}<p>Motivo: {{ execucao.motivo }}</p>{% endif %}
+{% if execucao.mensagem %}<p class="mensagem">{{ execucao.mensagem }}</p>{% endif %}
+{% if execucao.status in ("AGUARDANDO", "EXECUTANDO") %}
+<div class="andamento a-{{ diagnostico.saude|lower }}">
+{% if diagnostico.etapa %}<strong>{{ diagnostico.etapa }}</strong>{% endif %}
+<span>{{ diagnostico.texto }}</span>
+</div>
+<div class="linha"><span class="nota">Esta tela se atualiza sozinha a cada 5 segundos.</span> <a href="/execucoes/{{ execucao.id }}">Atualizar agora</a>
+{% if usuario.pode_operar %}<form method="post" action="/execucoes/{{ execucao.id }}/cancelar"><button class="secundario">Cancelar execução</button></form>{% endif %}</div>
+{% elif usuario.administra %}<p><a href="/execucoes/{{ execucao.id }}/excluir">Excluir execução</a></p>{% endif %}
+{% if execucao.status == "CANCELADA" %}<p>{% if execucao.tipo == "REPROCESSAMENTO" and execucao.processamentos %}O reprocessamento já tinha terminado quando foi cancelado. Vale o resultado abaixo.{% elif execucao.tipo == "REPROCESSAMENTO" %}O arquivo não foi reprocessado.{% else %}Os arquivos já concluídos foram mantidos. Os que faltaram entram na próxima execução.{% endif %}</p>{% endif %}
+{% if execucao.processamentos %}
+<h2>Arquivos processados</h2>
+<div class="rolagem"><table>
+<thead><tr><th>Arquivo</th><th>Layout</th><th>Situação</th><th class="num">Lidos</th><th class="num">Aceitos</th><th class="num">Rejeitados</th><th class="num">Descartados</th></tr></thead>
+<tbody>
+{% for p in execucao.processamentos %}
+<tr><td><a href="/arquivos/{{ p.arquivo_id }}">{{ p.arquivo.nome }}</a></td>{{ contagens(p) }}</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+<h2>Andamento</h2>
+{% if etapas %}
+<div class="rolagem"><table>
+<thead><tr><th>Quando</th><th>O que aconteceu</th></tr></thead>
+<tbody>
+{% for e in etapas %}<tr class="n-{{ e.nivel|lower }}"><td class="quando">{{ e.ocorrido_em|hora }}</td><td>{% if e.nivel != "INFORMACAO" %}{{ situacao(e.nivel) }} {% endif %}{{ e.mensagem }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+<p class="nota">Do mais recente para o mais antigo.{% if etapas|length == limite %} São exibidos os {{ limite }} últimos.{% endif %}</p>
+{% elif diagnostico %}<p>Nenhuma etapa ainda.</p>
+{% else %}<p>Esta execução não tem etapas registradas.</p>{% endif %}
+{% endblock %}

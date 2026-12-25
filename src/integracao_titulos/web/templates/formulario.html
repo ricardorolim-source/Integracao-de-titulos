@@ -1,0 +1,29 @@
+{% macro entradas(lista, sufixo="") %}
+{% for e in lista %}
+{% set id = "c-" ~ sufixo ~ e.nome %}
+{% if e.tipo == "marcar" %}
+<div class="entrada"><label class="marcar"><input type="checkbox" name="{{ e.nome }}" value="true"{% if e.valor %} checked{% endif %}> {{ e.rotulo }}</label>{% if e.ajuda %}<span class="nota">{{ e.ajuda }}</span>{% endif %}</div>
+{% elif e.tipo == "varias" %}
+<fieldset><legend>{{ e.rotulo }}</legend>
+{% for valor, texto in e.opcoes %}<label class="marcar"><input type="checkbox" name="{{ e.nome }}" value="{{ valor }}"{% if valor in e.valor %} checked{% endif %}> {{ texto }}</label>{% endfor %}
+</fieldset>
+{% else %}
+<div class="entrada"><label for="{{ id }}">{{ e.rotulo }}{% if not e.obrigatorio %} <span class="nota">(opcional)</span>{% endif %}</label>
+{% if e.tipo == "opcoes" %}
+<select id="{{ id }}" name="{{ e.nome }}">{% for valor, texto in e.opcoes %}<option value="{{ valor }}"{% if valor == e.valor %} selected{% endif %}>{{ texto }}</option>{% endfor %}</select>
+{% elif e.tipo == "linhas" %}
+<textarea id="{{ id }}" name="{{ e.nome }}" rows="{{ [[e.valor.count("\n") + 2, 3]|max, 16]|min }}" spellcheck="false"{% if e.ajuda %} aria-describedby="{{ id }}-a"{% endif %}>
+{{ e.valor }}</textarea>
+{% else %}
+<input id="{{ id }}" name="{{ e.nome }}" type="{{ {"numero": "number", "data": "date"}.get(e.tipo, "text") }}" value="{{ e.valor }}" autocomplete="off"{% if e.obrigatorio %} required{% endif %}{% if e.ajuda %} aria-describedby="{{ id }}-a"{% endif %}>
+{% endif %}
+{% if e.ajuda %}<span class="nota" id="{{ id }}-a">{{ e.ajuda }}</span>{% endif %}</div>
+{% endif %}
+{% endfor %}
+{% endmacro %}
+{% macro problemas(erros, titulo="Não foi possível salvar") %}
+{% if erros %}<div class="alerta" role="alert"><strong>{{ titulo }}</strong><ul>{% for e in erros %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+{% endmacro %}
+{% macro botao(acao, texto, ocultos, classe="secundario") %}
+<form method="post" action="{{ acao }}" class="acao">{% for nome, valor in ocultos.items() %}<input type="hidden" name="{{ nome }}" value="{{ valor }}">{% endfor %}<button class="{{ classe }}">{{ texto }}</button></form>
+{% endmacro %}

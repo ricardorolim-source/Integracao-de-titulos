@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "formulario.html" import entradas as form_campos, problemas, botao %}
+{% macro lista(regras, base, revisao) %}
+{% for r in regras %}
+<li><div class="regra"><span><strong>{{ r.nome }}</strong>{% if r.resumo %}<br><span class="nota">{{ r.resumo }}</span>{% endif %}</span>
+<span class="linha"><a href="{{ base }}/regras?indice={{ r.indice }}&amp;ramo={{ r.ramo }}">Alterar</a>
+{% if not loop.first %}{{ botao(base ~ "/regras/subir", "Subir", {"revisao": revisao, "indice": r.indice, "ramo": r.ramo}) }}{% endif %}
+{{ botao(base ~ "/regras/remover", "Remover", {"revisao": revisao, "indice": r.indice, "ramo": r.ramo}) }}</span></div>
+{% for ramo in r.ramos %}
+<div class="ramo"><p>{{ ramo.titulo }}</p>
+{% if ramo.regras %}<ol>{{ lista(ramo.regras, base, revisao) }}</ol>{% else %}<p class="nota">Nenhuma regra: o valor segue como está.</p>{% endif %}
+{{ nova(base, ramo.ramo) }}</div>
+{% endfor %}</li>
+{% endfor %}
+{% endmacro %}
+{% macro nova(base, ramo) %}
+<form method="get" action="{{ base }}/regras" class="linha"><input type="hidden" name="ramo" value="{{ ramo }}">
+<label>Nova regra <select name="tipo">{% for tipo, nome in tipos.items() if not (ramo and tipo == "condicional") %}<option value="{{ tipo }}">{{ nome }}</option>{% endfor %}</select></label>
+<button class="secundario">Continuar</button></form>
+{% endmacro %}
+{% block titulo %}{{ destino }}{% endblock %}
+{% block conteudo %}
+{% set base = "/cadastros/rascunhos/%d/campos/%s"|format(rascunho.id, destino) %}
+<p><a href="/cadastros/rascunhos/{{ rascunho.id }}#campos">Voltar ao rascunho {{ rascunho.nome }}</a></p>
+<h1>{{ destino }}</h1>
+{{ problemas(erros) }}
+<h2>Origem do valor</h2>
+<p>Preencha só o que corresponde à origem escolhida; o restante é ignorado.</p>
+<form method="post" action="{{ base }}" class="cartao"><input type="hidden" name="revisao" value="{{ revisao }}">
+{{ form_campos(entradas) }}
+<button>Salvar origem</button></form>
+<h2 id="regras">Regras, na ordem em que são aplicadas</h2>
+{% if aceita_regras %}
+{% if regras %}<ol class="regras">{{ lista(regras, base, revisao) }}</ol>{% else %}<p>Nenhuma regra. O valor sai como veio do arquivo.</p>{% endif %}
+{{ nova(base, "") }}
+{% else %}<p>Defina e salve a origem do valor para cadastrar regras.</p>{% endif %}
+{% endblock %}

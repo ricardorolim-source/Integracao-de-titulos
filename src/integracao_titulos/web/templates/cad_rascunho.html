@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% from "formulario.html" import entradas as form_campos, problemas, botao %}
+{% block titulo %}Rascunho {{ rascunho.nome }}{% endblock %}
+{% block conteudo %}
+{% set base = "/cadastros/rascunhos/%d"|format(rascunho.id) %}
+{% set rev = {"revisao": revisao} %}
+<p><a href="/cadastros/clientes/{{ rascunho.integracao_id }}">Voltar a {{ rascunho.integracao.nome }}</a></p>
+<h1>{{ rascunho.nome }} <span class="situacao s-aviso">Rascunho</span></h1>
+<p>{{ formato }}. O layout em uso não muda até você publicar.</p>
+{{ problemas(erros) }}
+{% if pendencias %}
+<div class="mensagem"><strong>Falta para publicar</strong><ul>{% for p in pendencias %}<li>{{ p }}</li>{% endfor %}</ul></div>
+{% else %}
+<div class="linha">{{ botao(base ~ "/publicar", "Publicar nova versão", rev, "") }}<a href="/testar?layout_id=r{{ rascunho.id }}">Testar com um arquivo antes</a></div>
+{% endif %}
+
+{% for a in avisos %}<p class="mensagem">{{ a }}</p>{% endfor %}
+
+<h2 id="geral">1. Dados gerais</h2>
+<form method="post" action="{{ base }}/geral" class="cartao"><input type="hidden" name="revisao" value="{{ revisao }}">
+{{ form_campos(geral, "g-") }}
+<button>Salvar dados gerais</button></form>
+
+<h2 id="leitura">2. Leitura do arquivo</h2>
+<form method="post" action="{{ base }}/leitura" class="cartao"><input type="hidden" name="revisao" value="{{ revisao }}">
+{{ form_campos(leitura, "l-") }}
+<button>Salvar leitura</button></form>
+
+<h2 id="campos">3. Campos de saída</h2>
+{% if colunas %}
+<div class="rolagem"><table>
+<thead><tr><th>Campo</th><th>Origem</th><th>Obrigatório</th><th>Regras</th></tr></thead>
+<tbody>{% for c in campos %}<tr><td><a href="{{ base }}/campos/{{ c.destino }}">{{ c.destino }}</a></td><td>{{ c.fonte or "Não definido" }}</td><td>{{ "Sim" if c.obrigatorio else "Não" }}</td><td>{{ c.regras|join(", ") or "–" }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% if campos|rejectattr("fonte")|list %}<p>{{ botao(base ~ "/vazios", "Marcar os não definidos como vazios", rev) }}</p>{% endif %}
+{% else %}<p>Salve primeiro as colunas do arquivo.</p>{% endif %}
+
+<h2 id="descartes">4. Linhas a descartar</h2>
+<p>Linhas que atendem a uma destas condições são ignoradas, sem contar como erro.</p>
+{% if descartes %}<div class="rolagem"><table><tbody>{% for d in descartes %}<tr><td>{{ d }}</td><td>{{ botao(base ~ "/descartes/remover", "Remover", {"revisao": revisao, "indice": loop.index0}) }}</td></tr>{% endfor %}</tbody></table></div><br>{% endif %}
+{% if colunas %}
+<form method="post" action="{{ base }}/descartes" class="cartao"><input type="hidden" name="revisao" value="{{ revisao }}">
+{{ form_campos(condicao, "d-") }}
+<button>Acrescentar condição</button></form>
+{% endif %}
+
+<h2 id="exclusao">5. Lista de clientes a retirar</h2>
+<p>Opcional. Retira do CSV todos os títulos dos clientes marcados em uma planilha, como a blacklist. Sem a planilha, nenhum CSV é gerado.</p>
+{% if colunas %}
+<form method="post" action="{{ base }}/exclusao" class="cartao"><input type="hidden" name="revisao" value="{{ revisao }}">
+{{ form_campos(lista, "x-") }}
+<button>Salvar lista</button></form>
+{% if tem_lista %}<p>{{ botao(base ~ "/exclusao/remover", "Deixar de usar a lista", rev) }}</p>{% endif %}
+{% endif %}
+
+<h2>Descartar rascunho</h2>
+<details><summary>Apagar este rascunho</summary>
+<p>As alterações deste rascunho serão perdidas. As versões publicadas continuam como estão.</p>
+{{ botao(base ~ "/descartar", "Apagar rascunho", rev) }}</details>
+{% endblock %}

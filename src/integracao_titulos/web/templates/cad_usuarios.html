@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "macros.html" import cabecalhos, filtro %}
+{% macro opcoes(atual) %}{% for p in perfis %}<option value="{{ p }}"{% if p == atual %} selected{% endif %}>{{ p|rotulo }}</option>{% endfor %}{% endmacro %}
+{% block titulo %}Usuários{% endblock %}
+{% block conteudo %}
+<p><a href="/cadastros">Voltar aos cadastros</a></p>
+<h1>Usuários do painel</h1>
+<p>Consulta vê execuções e erros mascarados. Operador também executa, reprocessa e baixa CSVs. Administrador também altera cadastros.</p>
+<div id="lista">{{ filtro(secao, false) }}</div>
+{% if usuarios %}
+<div class="rolagem"><table>
+<thead><tr>{{ cabecalhos(secao) }}<th>Trocar senha</th></tr></thead>
+<tbody>
+{% for u in usuarios %}
+<tr><td>{{ u.login }}</td>
+{% if u.id == usuario.id %}<td>{{ u.perfil|rotulo }} (você)</td><td>Ativo</td>{% else %}<td colspan="2"><form method="post" action="/cadastros/usuarios/{{ u.id }}/acesso" class="linha"><input type="hidden" name="filtro" value="{{ secao.consulta }}"><select name="perfil" aria-label="Perfil de {{ u.login }}">{{ opcoes(u.perfil) }}</select><label class="marcar"><input type="checkbox" name="ativo" value="true"{% if u.ativo %} checked{% endif %}> Ativo</label><button class="secundario">Salvar</button></form></td>{% endif %}
+<td><form method="post" action="/cadastros/usuarios/{{ u.id }}/senha" class="linha"><input type="hidden" name="filtro" value="{{ secao.consulta }}">{% if u.id == usuario.id %}<label>Senha atual <input type="password" name="senha_atual" autocomplete="current-password" required></label>{% endif %}<label>Nova senha <input type="password" name="senha" minlength="12" maxlength="256" autocomplete="new-password" aria-label="Nova senha de {{ u.login }}" required></label><button class="secundario">Trocar</button></form></td></tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}<p>Nenhum usuário encontrado com este filtro.</p>{% endif %}
+<h2>Novo usuário</h2>
+<form method="post" class="cartao"><input type="hidden" name="filtro" value="{{ secao.consulta }}">
+<label>Login <input name="login" maxlength="60" autocomplete="off" required></label>
+<label>Senha <input type="password" name="senha" minlength="12" maxlength="256" autocomplete="new-password" required><span class="nota">Ao menos 12 caracteres.</span></label>
+<label>Perfil <select name="perfil">{{ opcoes("CONSULTA") }}</select></label>
+<button>Criar usuário</button>
+</form>
+{% endblock %}

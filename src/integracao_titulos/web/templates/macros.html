@@ -1,0 +1,37 @@
+{% macro situacao(valor) %}<span class="situacao s-{{ valor|lower }}">{{ valor|rotulo }}</span>{% endmacro %}
+{% macro ocorrencias(lista) %}
+<div class="rolagem"><table>
+<thead><tr><th class="num">Linha</th><th>Campo</th><th>Problema</th><th>Valor mascarado</th><th>Severidade</th></tr></thead>
+<tbody>
+{% for o in lista %}
+<tr><td class="num">{{ o.linha }}</td><td>{{ o.campo or "–" }}</td><td>{{ o.descricao }}</td><td>{{ o.valor_mascarado or "–" }}</td><td>{{ situacao(o.severidade) }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endmacro %}
+{% macro contagens(p) %}
+<td>{% if p.layout %}{{ p.layout.nome }} v{{ p.layout.versao }}{% else %}–{% endif %}</td><td>{{ situacao(p.status) }}</td><td class="num">{{ p.lidos }}</td><td class="num">{{ p.aceitos }}</td><td class="num">{{ p.rejeitados }}</td><td class="num">{{ p.descartados }}</td>
+{% endmacro %}
+{% macro cabecalhos(secao) %}{% for c in secao.listagem.tabela.colunas %}{% set sentido = secao.listagem.sentido(c) %}<th{% if c.numerica %} class="num"{% endif %}{% if sentido %} aria-sort="{{ sentido }}"{% endif %}><a class="ordem" href="{{ secao.url_ordenar(c) }}" title="Ordenar por {{ c.rotulo }}">{{ c.rotulo }}<span aria-hidden="true">{{ {"ascending": "▲", "descending": "▼"}.get(sentido, "↕") }}</span></a></th>{% endfor %}{% endmacro %}
+{% macro filtro(secao, ha_atualizacao) %}
+{% set lista = secao.listagem %}
+{% if secao.aberta %}
+<form method="get" action="{{ secao.caminho }}#{{ secao.ancora }}" class="filtro">
+{% for nome, valor in secao.ocultos.items() %}<input type="hidden" name="{{ nome }}" value="{{ valor }}">
+{% endfor %}
+{% for f in lista.tabela.filtros %}
+<label>{{ f.rotulo }}
+{% set nome = lista.tabela.parametro(f.nome) %}{% set valor = lista.textos.get(f.nome, "") %}
+{% if f.lista is not none %}<select name="{{ nome }}"><option value="">Todos</option>{% for v in secao.listas[f.nome] %}<option value="{{ v }}"{% if v == valor %} selected{% endif %}>{{ v|truncate(100, true) }}</option>{% endfor %}</select>
+{% elif f.tipo == "opcao" %}<select name="{{ nome }}"><option value="">Todos</option>{% for codigo, texto in f.opcoes.items() %}<option value="{{ codigo }}"{% if codigo == valor %} selected{% endif %}>{{ texto }}</option>{% endfor %}</select>
+{% elif f.tipo == "numero" %}<input type="number" name="{{ nome }}" value="{{ valor }}" min="0" max="2147483647">
+{% elif f.tipo == "data" %}<input type="date" name="{{ nome }}" value="{{ valor }}" min="2000-01-01" max="2100-12-31">
+{% else %}<input type="text" name="{{ nome }}" value="{{ valor }}" maxlength="200">{% endif %}
+</label>
+{% endfor %}
+<div class="acoes"><button>Aplicar filtro</button> <a class="botao" href="{{ secao.url_fechar }}">Fechar</a>{% if lista.resumo %} <a href="{{ secao.url_limpar }}">Limpar filtro</a>{% endif %}{% if ha_atualizacao %} <span class="nota">A atualização automática espera você aplicar ou fechar o filtro.</span>{% endif %}{% if secao.lista_cortada %} <span class="nota">Há mais valores do que cabem em uma das listas.</span>{% endif %}</div>
+</form>
+{% else %}
+<p class="filtro-atual"><a class="botao" href="{{ secao.url_abrir }}">Filtro</a>{% if lista.resumo %} <span>{{ lista.resumo|join(" · ") }}</span> <a href="{{ secao.url_limpar }}">Limpar filtro</a>{% endif %}</p>
+{% endif %}
+{% endmacro %}
+{% macro contagem(exibidos, total) %}{% if total > exibidos %}<p class="nota">Mostrando {{ exibidos }} de {{ total }}. Use o filtro para encontrar os outros.</p>{% endif %}{% endmacro %}

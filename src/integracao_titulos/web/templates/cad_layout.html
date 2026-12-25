@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% from "formulario.html" import botao %}
+{% block titulo %}{{ layout.nome }} v{{ layout.versao }}{% endblock %}
+{% block conteudo %}
+<p><a href="/cadastros/clientes/{{ layout.integracao_id }}">Voltar a {{ layout.integracao.nome }}</a></p>
+<h1>{{ layout.nome }} v{{ layout.versao }}</h1>
+<p>Versão publicada não muda. Para alterar, crie uma nova versão a partir desta.</p>
+{% if layout.versao != ultima %}<p class="mensagem">Esta não é a versão mais recente: já existe a v{{ ultima }}. Uma nova versão criada aqui parte do conteúdo da v{{ layout.versao }} e desfaz o que mudou depois.</p>{% endif %}
+{{ botao("/cadastros/layouts/%d/nova-versao"|format(layout.id), "Criar nova versão", {}, "") }}
+<h2>Leitura</h2>
+<p>{{ formato }}. Colunas: {{ colunas|join(", ") }}.</p>
+<p>Linha inválida: {{ "rejeita o arquivo inteiro" if layout.rejeicao == "total" else "rejeita só a linha" }}.{% if descartes %} Descarta linhas com: {{ descartes|join("; ") }}.{% endif %}{% if conteudo.leitura.juntar_linhas_partidas %} Junta linhas partidas.{% endif %}</p>
+{% if exclusao %}<p>Lista de clientes a retirar: {{ exclusao }}.</p>{% endif %}
+<h2>Campos</h2>
+<div class="rolagem"><table>
+<thead><tr><th>Campo de saída</th><th>Origem</th><th>Obrigatório</th><th>Valor padrão</th><th>Regras</th></tr></thead>
+<tbody>{% for c in campos %}<tr><td>{{ c.destino }}</td><td>{{ c.fonte }}</td><td>{{ "Sim" if c.obrigatorio else "Não" }}</td><td>{{ c.padrao or "–" }}</td><td>{{ c.regras|join(", ") or "–" }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% endblock %}

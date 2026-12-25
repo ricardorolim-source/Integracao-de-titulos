@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "macros.html" import situacao %}
+{% block titulo %}Excluir execução {{ execucao.id }}{% endblock %}
+{% block conteudo %}
+<p><a href="/execucoes/{{ execucao.id }}">Voltar à execução</a></p>
+<h1>Excluir execução {{ execucao.id }} {{ situacao(execucao.status) }}</h1>
+<p>{{ execucao.integracao.nome }} · {{ execucao.tipo|rotulo }} · solicitada por {{ execucao.solicitado_por }}</p>
+{% if resumo.impedimento %}
+<p class="alerta">{{ resumo.impedimento }}</p>
+{% else %}
+<p>Serão apagados do banco e do disco:</p>
+<ul>
+<li>Resultados de arquivos: {{ resumo.processamentos }}</li>
+<li>CSVs gerados: {{ resumo.saidas }}</li>
+<li>Arquivos recebidos: {{ resumo.arquivos|length }}{% if resumo.arquivos %} ({{ resumo.arquivos[:10]|join(", ") }}{% if resumo.arquivos|length > 10 %} e outros{% endif %}){% endif %}</li>
+</ul>
+{% if resumo.arquivos %}<p class="mensagem">Os arquivos que ainda estiverem na pasta de origem do cliente serão buscados e processados de novo na próxima execução.</p>{% endif %}
+{% if execucao.arquivo_reprocessar_id and resumo.saidas %}<p class="mensagem">O CSV anterior a este reprocessamento continua cancelado. Se precisar dele, reprocesse o arquivo.</p>{% endif %}
+<p>Esta ação não pode ser desfeita. O histórico do cliente guarda quem excluiu e quando.</p>
+<form method="post"><button class="perigo">Excluir definitivamente</button></form>
+{% endif %}
+{% endblock %}

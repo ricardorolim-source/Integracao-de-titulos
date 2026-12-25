@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "formulario.html" import entradas as campos, problemas %}
+{% block titulo %}{{ titulo }}{% endblock %}
+{% block conteudo %}
+<p><a href="{{ voltar }}">Voltar</a></p>
+<h1>{{ titulo }}</h1>
+{% if nota %}<p>{{ nota }}</p>{% endif %}
+{{ problemas(erros) }}
+<form method="post"{% if acao %} action="{{ acao }}"{% endif %} class="cartao">
+{% for nome, valor in (ocultos or {}).items() %}<input type="hidden" name="{{ nome }}" value="{{ valor }}">{% endfor %}
+{{ campos(entradas) }}
+{% if not entradas %}<p>Esta regra não tem parâmetros.</p>{% endif %}
+<button>Salvar</button>
+</form>
+{% endblock %}

@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "integracao-titulos"
+version = "0.1.0"
+description = "Motor configurável de integração de títulos a receber (saída CSV para TITULORECEBER)"
+requires-python = ">=3.12"
+dependencies = [
+  "croniter>=6.0",
+  "fastapi>=0.115",
+  "itsdangerous>=2.2",
+  "jinja2>=3.1",
+  "keyring>=25",
+  "openpyxl>=3.1",
+  "paramiko>=3.5",
+  "pydantic>=2.12",
+  "pydantic-settings>=2.6",
+  "python-multipart>=0.0.18",
+  "pyyaml>=6.0",
+  "sqlalchemy>=2.0.36",
+  "tzdata>=2025.1",
+  "uvicorn>=0.32",
+]
+
+[project.optional-dependencies]
+sqlserver = ["pyodbc>=5.2"]
+dev = ["httpx>=0.28", "pytest>=8", "pytest-cov>=6", "ruff>=0.8"]
+
+[project.scripts]
+integracao = "integracao_titulos.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/integracao_titulos"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "SIM", "BLE"]
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]

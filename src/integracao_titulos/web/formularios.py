@@ -1,0 +1,429 @@
+"""Gera e lê formulários HTML a partir dos modelos de configuração, sem repetir campos em cada tela."""
+
+import types
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from typing import Any, Literal, Union, get_args, get_origin
+
+from annotated_types import MinLen
+from pydantic import ValidationError
+from pydantic.fields import FieldInfo
+
+from ..configuracao import ColunaPosicional
+from ..motor.regras import SEPARADOR_MAPA, Condicional, Modelo, Regra, RegraSimples
+
+NAO_APARAR = {"aba", "descricao", "de", "para", "separador", "constante", "padrao"}
+
+REGRAS: dict[str, type[Regra]] = {
+    get_args(classe.model_fields["tipo"].annotation)[0]: classe
+    for classe in (*get_args(get_args(RegraSimples)[0]), Condicional)
+}
+NOMES_REGRAS = {
+    "trim": "Remover espaços das pontas",
+    "normalizar_espacos": "Remover espaços repetidos",
+    "maiusculas": "Converter para maiúsculas",
+    "minusculas": "Converter para minúsculas",
+    "sem_acentos": "Tirar acentos",
+    "somente_digitos": "Manter só os dígitos",
+    "documento": "Limpar pontuação de CPF/CNPJ",
+    "completar_zeros": "Completar com zeros à esquerda",
+    "substituir": "Substituir texto",
+    "mapa": "Trocar por tabela de correspondência",
+    "data": "Validar e formatar data",
+    "valor": "Validar e formatar valor",
+    "cpf_cnpj": "Validar CPF/CNPJ",
+    "email": "Validar e-mail",
+    "telefone": "Limpar e validar telefone",
+    "dominio": "Aceitar só valores da lista",
+    "tamanho_maximo": "Limitar tamanho",
+    "condicional": "Condição (se / então / senão)",
+}
+
+ROTULOS = {
+    "aba_lista": "Aba da planilha",
+    "abas": "Aba",
+    "aba": "Aba da planilha",
+    "aceitar": "Aceitar",
+    "aceitar_linha_curta": "Aceitar linha mais curta",
+    "apos_captura": "Depois de capturar",
+    "aspas": "Aspas",
+    "ausente": "Valor fora da tabela",
+    "bom": "Incluir BOM",
+    "cabecalho": "Tem linha de cabeçalho",
+    "caminho": "Pasta",
+    "casas": "Casas decimais",
+    "chave_host_sha256": "Impressão digital do servidor (SHA-256)",
+    "chave_negocio": "Campos que identificam um título repetido",
+    "codificacao": "Codificação",
+    "codigo": "Código",
+    "coluna": "Coluna",
+    "coluna_documento": "Coluna do CPF/CNPJ no arquivo do cliente",
+    "coluna_lista": "Coluna do CPF/CNPJ na planilha",
+    "coluna_regra": "Coluna que diz quem retirar",
+    "colunas": "Colunas do arquivo",
+    "comprimento_linha": "Tamanho da linha",
+    "constante": "Valor fixo",
+    "credencial_ref": "Referência da credencial",
+    "cron": "Expressão cron",
+    "de": "Texto procurado",
+    "decimal": "Separador decimal no arquivo",
+    "delimitador": "Delimitador",
+    "descricao": "Descrição",
+    "estabilidade_segundos": "Espera para o arquivo estabilizar (segundos)",
+    "excesso_casas": "Se vier com mais casas decimais",
+    "extensoes": "Extensões aceitas",
+    "formato": "Formato do arquivo",
+    "formatos": "Formatos aceitos",
+    "fuso": "Fuso horário",
+    "homologado": "Contrato homologado com o importador",
+    "host": "Servidor",
+    "ignorar_cabecalho_repetido": "Ignorar cabeçalho repetido no meio do arquivo",
+    "inicio": "Início",
+    "intervalo_minutos": "Intervalo em minutos",
+    "juntar_linhas_partidas": "Juntar linhas partidas",
+    "linhas_ignoradas": "Linhas ignoradas no início",
+    "mascaras": "Nomes de arquivo aceitos",
+    "maximo": "Máximo de caracteres",
+    "minimo": "Valor mínimo",
+    "nome": "Nome",
+    "nome_lista": "Nome da planilha",
+    "nomes": "Nomes de arquivo deste layout",
+    "nulo": "Texto para campo sem valor",
+    "nulos": "Se faltar uma parte da composição",
+    "obrigatorio": "Obrigatório: sem valor, a linha é rejeitada",
+    "operador": "Condição",
+    "origem": "De onde vem o valor",
+    "padrao": "Valor padrão quando vier vazio",
+    "para": "Trocar por",
+    "partes": "Partes da composição",
+    "pasta": "Pasta no servidor",
+    "pasta_lista": "Pasta da planilha",
+    "pasta_processados": "Pasta de processados",
+    "pessoas_id": "Pessoas_ID",
+    "politica_atraso": "Se a execução atrasar",
+    "porta": "Porta",
+    "posicao": "Posição da coluna",
+    "quebra_linha": "Quebra de linha",
+    "rejeicao": "Quando houver linha inválida",
+    "saida": "Formato de saída",
+    "saida_decimal": "Separador decimal na saída",
+    "separador": "Separador da composição",
+    "severidade": "Se a regra falhar",
+    "subpastas": "Incluir subpastas",
+    "tamanho": "Tamanho",
+    "tentativas": "Tentativas de conexão",
+    "timeout_segundos": "Tempo limite (segundos)",
+    "tolerancia_minutos": "Tolerância de atraso (minutos)",
+    "usuario": "Usuário",
+    "valor_regra": "Retirar quando o valor for",
+    "valores": "Valores",
+    "varios": "Se houver mais de um e-mail",
+    "vigencia_fim": "Vale até",
+    "vigencia_inicio": "Vale a partir de",
+}
+AJUDAS = {
+    "aba": "Deixe vazio só se a planilha tiver uma única aba.",
+    "aba_lista": "Deixe vazio só se a planilha tiver uma única aba.",
+    "chave_host_sha256": "Começa com SHA256:. Confirme com o cliente por outro canal.",
+    "codigo": "Letras, números, hífen e sublinhado. Não muda depois.",
+    "colunas": "Uma por linha, todas e na ordem do arquivo.",
+    "credencial_ref": "Nome usado em: integracao segredo NOME. A senha não é digitada aqui.",
+    "cron": "Cinco campos. Exemplo: 0 7,13 * * 1-5. Use cron ou intervalo, não os dois.",
+    "extensoes": "Uma por linha, como csv. Para arquivo dentro de ZIP, vale a extensão do arquivo de dentro.",
+    "juntar_linhas_partidas": "Para arquivos com linhas quebradas no meio de um campo. A quebra vira espaço.",
+    "formatos": "Um por linha. Exemplo: %d/%m/%Y.",
+    "homologado": "Marque só depois da confirmação de quem mantém o importador.",
+    "mascaras": "Um por linha. O asterisco vale por qualquer texto: titulos_*.csv.",
+    "nome_lista": "Exemplo: Blacklist_VIC_*.xlsx. Vale a mais nova, pela data AAAA-MM-DD do nome.",
+    "nomes": "Um por linha. O asterisco vale por qualquer texto.",
+    "partes": "Uma por linha: coluna:NOME (valor do arquivo) ou destino:CAMPO (valor já tratado).",
+    "pasta_lista": "Caminho completo. Precisa estar em INTEG_PASTAS_PERMITIDAS.",
+    "pasta_processados": "Preencha só quando o arquivo for movido.",
+    "saida": "Exemplo: %Y-%m-%d.",
+    "varios": "O primeiro só é usado se tudo no campo for endereço de e-mail.",
+    "valor_regra": "Exemplo: SEM BAIXA. Maiúsculas não importam.",
+}
+AJUDA_POSICOES = "Uma por linha: NOME;início;tamanho. A primeira posição é 1."
+AJUDA_MAPA = "Uma por linha: valor do arquivo => valor de saída."
+AJUDA_TABULACAO = "Um caractere. Para tabulação, digite \\t."
+
+OPCOES = {
+    "delimitado": "CSV ou TXT delimitado",
+    "xlsx": "Excel (XLSX)",
+    "posicional": "TXT posicional",
+    "CRITICA": "Rejeitar a linha",
+    "AVISO": "Só avisar",
+    "LIMPAR": "Deixar o campo vazio e avisar",
+    "arredondar": "Arredondar",
+    "ambos": "CPF ou CNPJ",
+    "cpf": "Só CPF",
+    "cnpj": "Só CNPJ",
+    "coluna": "Coluna do arquivo",
+    "posicao": "Posição da coluna",
+    "constante": "Valor fixo",
+    "composicao": "Composição de campos",
+    "vazio": "Vazio",
+    "preenchido": "Preenchido",
+    "igual": "Igual a",
+    "diferente": "Diferente de",
+    "em": "Um destes valores",
+    "manter": "Manter",
+    "mover": "Mover",
+    "rejeitar": "Rejeitar",
+    "total": "Rejeitar o arquivo inteiro",
+    "parcial": "Rejeitar só a linha",
+    "primeiro": "Usar o primeiro válido",
+    "executar_uma_vez": "Executar uma vez",
+    "ignorar": "Ignorar",
+    "minimas": "Só quando necessário",
+    "todas": "Em todos os campos",
+    "nenhuma": "Nunca",
+    "crlf": "Windows (CRLF)",
+    "lf": "Unix (LF)",
+    "\t": "Tabulação",
+    ";": "Ponto e vírgula (;)",
+    ",": "Vírgula (,)",
+    ".": "Ponto (.)",
+    "|": "Barra vertical (|)",
+    "": "Nada",
+}
+
+MENSAGENS = {
+    "missing": "preenchimento obrigatório",
+    "string_too_short": "preenchimento obrigatório",
+    "string_too_long": "texto longo demais",
+    "string_pattern_mismatch": "formato inválido",
+    "too_short": "informe ao menos {min_length}",
+    "int_parsing": "informe um número inteiro",
+    "dict_type": "cada linha precisa de um único =>, sem repetir o valor da esquerda",
+    "decimal_parsing": "informe um número, com ponto decimal",
+    "greater_than_equal": "o mínimo é {ge}",
+    "less_than_equal": "o máximo é {le}",
+    "literal_error": "escolha uma das opções",
+    "date_from_datetime_parsing": "data inválida",
+    "date_parsing": "data inválida",
+    "union_tag_not_found": "escolha uma das opções",
+}
+
+
+@dataclass(frozen=True)
+class Entrada:
+    nome: str
+    rotulo: str
+    tipo: str  # texto, numero, data, marcar, opcoes, varias, linhas
+    valor: Any
+    opcoes: tuple[tuple[str, str], ...] = ()
+    obrigatorio: bool = False
+    ajuda: str = ""
+
+
+Opcoes = Mapping[str, Sequence[str]]
+
+
+def _tipo_base(anotacao: Any) -> tuple[Any, bool]:
+    if get_origin(anotacao) in (Union, types.UnionType):
+        partes = [a for a in get_args(anotacao) if a is not types.NoneType]
+        if len(partes) == 1:
+            return partes[0], True
+    return anotacao, False
+
+
+def _constante(campo: FieldInfo) -> str | None:
+    """Discriminadores como `tipo: Literal["sftp"]` não aparecem na tela."""
+    base, _ = _tipo_base(campo.annotation)
+    opcoes = get_args(base) if get_origin(base) is Literal else ()
+    return opcoes[0] if len(opcoes) == 1 and campo.is_required() else None
+
+
+def montar(
+    modelo: type[Modelo],
+    valores: Mapping[str, Any] | None = None,
+    *,
+    opcoes: Opcoes | None = None,
+    omitir: Sequence[str] = (),
+    prefixo: str = "",
+) -> list[Entrada]:
+    """`opcoes` dá os valores possíveis de campos que dependem do contexto, como nomes de colunas."""
+    valores, opcoes = valores or {}, opcoes or {}
+    entradas: list[Entrada] = []
+    for nome, campo in modelo.model_fields.items():
+        if nome in omitir or _constante(campo) is not None:
+            continue
+        base, _ = _tipo_base(campo.annotation)
+        if isinstance(base, type) and issubclass(base, Modelo):
+            entradas += montar(base, valores.get(nome), opcoes=opcoes, prefixo=f"{prefixo}{nome}.")
+            continue
+        padrao = None if campo.is_required() else campo.get_default()
+        entradas.append(_entrada(prefixo + nome, nome, campo, valores.get(nome, padrao), opcoes.get(nome)))
+    return entradas
+
+
+def _entrada(chave: str, nome: str, campo: FieldInfo, valor: Any, possiveis: Sequence[str] | None) -> Entrada:
+    base, opcional = _tipo_base(campo.annotation)
+    rotulo, ajuda, origem = ROTULOS.get(nome, nome), AJUDAS.get(nome, ""), get_origin(base)
+    # Ter valor inicial não torna o campo opcional: apagá-lo pode ser inválido.
+    minimo = any(isinstance(m, MinLen) for m in campo.metadata)
+    obrigatorio = campo.is_required() or (not opcional and (minimo or base is int or origem is Literal))
+    if possiveis is not None and origem is tuple:
+        return Entrada(chave, rotulo, "varias", tuple(valor or ()), tuple((p, p) for p in possiveis))
+    if possiveis is not None:
+        atual = [valor] if valor and valor not in possiveis else []
+        vazia = [("", "Escolha")] if not valor or opcional else []
+        lista = (*vazia, *((p, p) for p in (*possiveis, *atual)))
+        return Entrada(chave, rotulo, "opcoes", valor or "", lista, obrigatorio)
+    if origem is Literal:
+        vazia = [("-", "Nenhuma")] if opcional else [("-", "Escolha")] if valor is None else []
+        lista = (*vazia, *((str(o), OPCOES.get(o, str(o))) for o in get_args(base)))
+        return Entrada(chave, rotulo, "opcoes", "-" if valor is None else valor, lista, obrigatorio, ajuda)
+    if base is bool:
+        return Entrada(chave, rotulo, "marcar", bool(valor), ajuda=ajuda)
+    if origem is tuple and get_args(base)[0] is ColunaPosicional:
+        texto = "\n".join(
+            ";".join(str(c.get(k, "")) for k in ColunaPosicional.model_fields) for c in valor or ()
+        )
+        return Entrada(chave, rotulo, "linhas", texto, obrigatorio=obrigatorio, ajuda=AJUDA_POSICOES)
+    if origem is tuple:
+        return Entrada(chave, rotulo, "linhas", "\n".join(valor or ()), obrigatorio=obrigatorio, ajuda=ajuda)
+    if origem is dict:
+        # Uma lista é a tabela como foi digitada, quando não pôde ser interpretada.
+        linhas = (
+            valor
+            if isinstance(valor, list)
+            else [f"{k} {SEPARADOR_MAPA} {v}" for k, v in (valor or {}).items()]
+        )
+        texto = "\n".join(linhas)
+        return Entrada(chave, rotulo, "linhas", texto, obrigatorio=obrigatorio, ajuda=AJUDA_MAPA)
+    if nome == "delimitador":
+        visivel = "\\t" if valor == "\t" else valor or ""
+        return Entrada(chave, rotulo, "texto", visivel, obrigatorio=obrigatorio, ajuda=AJUDA_TABULACAO)
+    if nome == "descricao":
+        return Entrada(chave, rotulo, "linhas", valor or "", obrigatorio=obrigatorio)
+    tipo = {int: "numero", date: "data", str: "texto", Decimal: "texto"}[base]
+    return Entrada(chave, rotulo, tipo, "" if valor is None else valor, (), obrigatorio, ajuda)
+
+
+def ler(
+    modelo: type[Modelo],
+    formulario: Mapping[str, Any],
+    *,
+    opcoes: Opcoes | None = None,
+    omitir: Sequence[str] = (),
+    prefixo: str = "",
+) -> dict[str, Any]:
+    """Converte o formulário em dados ainda não validados, próprios para `model_validate`."""
+    dados: dict[str, Any] = {}
+    for nome, campo in modelo.model_fields.items():
+        if nome in omitir:
+            continue
+        chave = prefixo + nome
+        base, opcional = _tipo_base(campo.annotation)
+        constante = _constante(campo)
+        if constante is not None:
+            dados[nome] = constante
+        elif isinstance(base, type) and issubclass(base, Modelo):
+            dados[nome] = ler(base, formulario, prefixo=f"{chave}.")
+        elif base is bool:
+            dados[nome] = _texto(formulario, chave) == "true"
+        elif get_origin(base) is tuple and nome in (opcoes or {}):
+            dados[nome] = [v for v in formulario.getlist(chave) if isinstance(v, str)]
+        else:
+            valor = _ler_valor(nome, base, _texto(formulario, chave))
+            if valor in ("", "-") and get_origin(base) is Literal and "" not in get_args(base):
+                valor = None
+            if opcional and valor == "":
+                valor = None
+            if valor is not None or opcional:
+                dados[nome] = valor
+    return dados
+
+
+def _texto(formulario: Mapping[str, Any], chave: str) -> str:
+    valor = formulario.get(chave, "")
+    return valor.replace("\r\n", "\n") if isinstance(valor, str) else ""
+
+
+def _ler_valor(nome: str, base: Any, texto: str) -> Any:
+    origem = get_origin(base)
+    if origem in (tuple, dict):
+        linhas = [x.strip() for x in texto.split("\n") if x.strip()]
+        if origem is dict:
+            pares = [[p.strip() for p in linha.split(SEPARADOR_MAPA)] for linha in linhas]
+            valida = all(len(p) == 2 for p in pares) and len({p[0] for p in pares}) == len(pares)
+            return dict(pares) if valida else linhas
+        if get_args(base)[0] is ColunaPosicional:
+            nomes = tuple(ColunaPosicional.model_fields)
+            return [dict(zip(nomes, map(str.strip, x.rsplit(";", 2)), strict=False)) for x in linhas]
+        return linhas
+    if nome == "delimitador" and base is str:
+        return "\t" if texto == "\\t" else texto
+    return texto if nome in NAO_APARAR or origem is Literal else texto.strip()
+
+
+def traduzir_erros(erro: ValidationError) -> list[str]:
+    """Mensagens em português, sem o valor digitado."""
+    mensagens = []
+    for item in erro.errors(include_url=False, include_input=False):
+        mensagem = MENSAGENS.get(item["type"], item["msg"].removeprefix("Value error, "))
+        if item["type"] in MENSAGENS:
+            mensagem = mensagem.format(**item.get("ctx", {}))
+        partes = [_nome_da_parte(p) for p in item["loc"] if p not in REGRAS and p not in _DISCRIMINADORES]
+        mensagens.append(f"{' › '.join(partes)}: {mensagem}" if partes else mensagem)
+    return list(dict.fromkeys(mensagens))
+
+
+_DISCRIMINADORES = {"delimitado", "xlsx", "posicional", "diretorio", "sftp"}
+_SECOES = {"leitura": "Leitura", "campos": "Campos", "identificacao": "Identificação", "regras": "Regras"}
+
+
+def _nome_da_parte(parte: int | str) -> str:
+    if isinstance(parte, int):
+        return f"item {parte + 1}"
+    return _SECOES.get(parte) or ROTULOS.get(parte, parte)
+
+
+def resumir_regra(regra: Mapping[str, Any]) -> str:
+    """Parâmetros da regra em uma linha, para listas."""
+    partes = []
+    for nome, valor in regra.items():
+        if nome in ("tipo", "entao", "senao") or valor in (None, (), [], ""):
+            continue
+        partes.append(f"{ROTULOS.get(nome, nome)}: {_resumir_valor(nome, valor)}")
+    return "; ".join(partes)
+
+
+def _resumir_valor(nome: str, valor: Any) -> str:
+    if nome == "se":
+        return resumir_condicao(valor)
+    if isinstance(valor, Mapping):
+        return f"{len(valor)} correspondências"
+    if isinstance(valor, list | tuple):
+        return ", ".join(map(str, valor))
+    return OPCOES.get(valor, str(valor)) if isinstance(valor, str) else str(valor)
+
+
+def resumir_condicao(condicao: Mapping[str, Any]) -> str:
+    operador = OPCOES.get(condicao["operador"], condicao["operador"]).lower()
+    return f"{condicao['coluna']} {operador} {', '.join(condicao.get('valores') or ())}".strip()
+
+
+def resumir_exclusao(lista: Mapping[str, Any]) -> str:
+    return (
+        f"{lista['nome_lista']}, em {lista['pasta_lista']}: retira os clientes com "
+        f"{lista['coluna_regra']} igual a {lista['valor_regra']}"
+    )
+
+
+def resumir_fonte(fonte: Mapping[str, Any]) -> str:
+    if fonte.get("vazio"):
+        return "Vazio"
+    if fonte.get("coluna") is not None:
+        return f"Coluna {fonte['coluna']}"
+    if fonte.get("posicao") is not None:
+        return f"{fonte['posicao']}ª coluna"
+    if fonte.get("constante") is not None:
+        return f"Valor fixo: {fonte['constante']}"
+    partes = fonte["composicao"]["partes"]
+    nomes = [p.get("coluna") or p.get("destino") for p in partes]
+    return f"Composição de {' + '.join(nomes)}"

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "macros.html" import cabecalhos, contagem, filtro, situacao %}
+{% block titulo %}Saídas{% endblock %}
+{% block conteudo %}
+<h1>Saídas</h1>
+<p>A importação no SQL Server é feita fora deste sistema. Registre aqui o resultado.</p>
+{% if saidas or secao.listagem.resumo %}<div id="lista">{{ filtro(secao, false) }}</div>{% endif %}
+{% if saidas %}
+<div class="rolagem"><table>
+<thead><tr>{{ cabecalhos(secao) }}<th>Ações</th></tr></thead>
+<tbody>
+{% for s in saidas %}
+<tr><td class="num">{{ s.id }}</td><td><a href="/arquivos/{{ s.processamento.arquivo_id }}">{{ s.processamento.arquivo.nome }}</a></td><td class="num">{{ s.quantidade }}</td><td>{{ s.gerada_em|data }}</td><td>{{ situacao(s.status) }}</td>
+<td>{% if usuario.pode_operar and s.status != "CANCELADA" %}
+<a href="/saidas/{{ s.id }}/csv">Baixar CSV</a>
+{% if s.status != "IMPORTADA" %}
+<form method="post" action="/saidas/{{ s.id }}/status">
+<input type="hidden" name="filtro" value="{{ secao.consulta }}">
+<button name="resultado" value="IMPORTADA">Registrar importada</button>
+<button name="resultado" value="IMPORTACAO_COM_ERRO" class="secundario">Registrar falha</button>
+</form>{% endif %}{% else %}–{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{{ contagem(saidas|length, total) }}
+{% elif secao.listagem.resumo %}<p>Nenhuma saída encontrada com este filtro.</p>
+{% else %}<p>Nenhum CSV gerado ainda.</p>{% endif %}
+{% endblock %}

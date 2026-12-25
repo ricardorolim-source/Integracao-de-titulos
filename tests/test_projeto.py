@@ -1,0 +1,133 @@
+"""Artefatos entregues com o projeto: DDL, exemplo, linha de comando e credenciais."""
+
+import shutil
+import sqlite3
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from integracao_titulos import cli, segredos
+from integracao_titulos.banco import gerar_ddl_sqlserver
+from integracao_titulos.configuracao import carregar_yaml
+from integracao_titulos.erros import ErroConexao, ErroConfiguracao, ErroOperacao
+from integracao_titulos.modelos import Base
+
+RAIZ = Path(__file__).parent.parent
+EXEMPLO = RAIZ / "exemplos" / "cliente_exemplo.yaml"
+# Cópia própria: a pasta exemplos/entrada é usada para experimentar a aplicação.
+CSV_EXEMPLO = RAIZ / "tests" / "dados" / "titulos_exemplo.csv"
+
+
+@pytest.fixture
+def executar_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("INTEG_BANCO_URL", f"sqlite:///{(tmp_path / 'cli.db').as_posix()}")
+    monkeypatch.setenv("INTEG_DADOS_DIR", str(tmp_path / "dados"))
+    monkeypatch.chdir(RAIZ)
+
+    def executar(*argumentos) -> tuple[int, str]:
+        monkeypatch.setattr(sys, "argv", ["integracao", *map(str, argumentos)])
+        codigo = cli.main()
+        capturado = capsys.readouterr()
+        return codigo, capturado.out + capturado.err
+
+    return executar
+
+
+def test_script_sql_esta_em_dia_com_os_modelos():
+    ddl = gerar_ddl_sqlserver()
+    assert (RAIZ / "sql" / "001_criar_tabelas.sql").read_text("utf-8") == ddl
+    assert "NTEXT" not in ddl
+    assert "WHERE Status = 'EXECUTANDO'" in ddl
+    assert "TITULORECEBER" not in ddl  # sem FK para a staging, conforme o levantamento
+
+
+def test_exemplo_pela_linha_de_comando(executar_cli, tmp_path):
+    destino = tmp_path / "saida.csv"
+    codigo, texto = executar_cli("testar", EXEMPLO, CSV_EXEMPLO, "--saida", destino)
+    assert codigo == 0
+    assert "Lidos: 6 | Válidos: 3 | Inválidos: 2 | Descartados: 1" in texto
+    assert len(destino.read_text("utf-8").splitlines()) == 4
+
+
+def test_ciclo_completo_pela_linha_de_comando(executar_cli, tmp_path):
+    entrada = tmp_path / "entrada"
+    entrada.mkdir()
+    shutil.copy(CSV_EXEMPLO, entrada)
+    config = tmp_path / "cliente.yaml"
+    texto_yaml = EXEMPLO.read_text("utf-8")
+    assert "caminho: exemplos/entrada" in texto_yaml
+    config.write_text(
+        texto_yaml.replace("caminho: exemplos/entrada", f"caminho: {entrada.as_posix()}"), "utf-8"
+    )
+    assert executar_cli("criar-banco")[0] == 0
+    assert executar_cli("publicar", config)[0] == 0
+    assert "conexão ok, 1 arquivo" in executar_cli("testar-conexao", "cliente-exemplo")[1]
+    assert executar_cli("executar", "cliente-exemplo")[0] == 0
+    assert "1 execução(ões)" in executar_cli("agendador", "--uma-vez")[1]
+    codigo, texto = executar_cli("executar", "inexistente")
+    assert codigo == 1 and "INTEGRACAO_AUSENTE" in texto
+
+
+def test_yaml_invalido_mostra_o_campo_com_problema(tmp_path):
+    ruim = tmp_path / "x.yaml"
+    ruim.write_text(EXEMPLO.read_text("utf-8").replace("cron: ", "cronn: "), "utf-8")
+    with pytest.raises(ErroConfiguracao, match="agendamento"):
+        carregar_yaml(ruim)
+
+
+def test_senha_no_yaml_e_recusada(tmp_path):
+    ruim = tmp_path / "x.yaml"
+    ruim.write_text(
+        EXEMPLO.read_text("utf-8").replace("tipo: diretorio", "tipo: diretorio\n    senha: x"), "utf-8"
+    )
+    with pytest.raises(ErroConfiguracao, match="senha"):
+        carregar_yaml(ruim)
+
+
+def test_credencial_ausente(monkeypatch):
+    monkeypatch.setattr(segredos.keyring, "get_password", lambda *_: None)
+    with pytest.raises(ErroConexao, match="não encontrada"):
+        segredos.obter_segredo("nao-existe")
+
+
+def test_atualizacao_do_banco_cria_a_mesma_tabela_do_script_completo():
+    completo, atualizacao = (
+        (RAIZ / "sql" / nome).read_text("utf-8")
+        for nome in ("001_criar_tabelas.sql", "003_atualizar_cadastros.sql")
+    )
+    tabela = atualizacao[atualizacao.index("CREATE TABLE") :].strip()
+    assert tabela in completo
+    assert "CHECK (Perfil IN ('CONSULTA', 'OPERADOR', 'ADMINISTRADOR'))" in completo
+
+
+def test_script_de_acompanhamento_cria_a_mesma_tabela_do_script_completo():
+    completo = (RAIZ / "sql" / "001_criar_tabelas.sql").read_text("utf-8")
+    atualizacao = (RAIZ / "sql" / "004_acompanhar_execucoes.sql").read_text("utf-8")
+    comandos = atualizacao[atualizacao.index("CREATE TABLE") :].strip().split("\nGO")
+    assert len([c for c in comandos if c.strip()]) == 2
+    assert all(c.strip() in completo for c in comandos)
+
+
+def test_banco_local_antigo_ganha_a_tabela_nova_sem_perder_dados(executar_cli, tmp_path):
+    codigo, texto = executar_cli("executar", "x")
+    assert codigo == 1 and "criar-banco" in texto
+    executar_cli("criar-banco")
+    executar_cli("publicar", EXEMPLO)
+    with sqlite3.connect(tmp_path / "cli.db") as banco:
+        banco.execute("DROP TABLE IntegracaoExecucaoEtapas")
+    banco.close()
+    assert executar_cli("executar", "cliente-exemplo")[0] == 0
+    with sqlite3.connect(tmp_path / "cli.db") as banco:
+        assert banco.execute("SELECT COUNT(*) FROM IntegracaoExecucaoEtapas").fetchone() == (0,)
+        assert banco.execute("SELECT COUNT(*) FROM IntegracaoClientes").fetchone() == (1,)
+    banco.close()
+
+
+def test_sql_server_desatualizado_pede_o_script(monkeypatch):
+    motor = SimpleNamespace(dialect=SimpleNamespace(name="mssql"))
+    presentes = [t for t in Base.metadata.tables if t != "IntegracaoExecucaoEtapas"]
+    monkeypatch.setattr(cli, "inspect", lambda _motor: SimpleNamespace(get_table_names=lambda: presentes))
+    with pytest.raises(ErroOperacao, match="IntegracaoExecucaoEtapas"):
+        cli._conferir_tabelas(motor)

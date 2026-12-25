@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block titulo %}Integração de títulos{% endblock %}</title>
+<link rel="stylesheet" href="/estatico/estilo.css">
+{% block cabeca %}{% endblock %}
+</head>
+<body>
+{% if usuario %}
+<header>
+  <strong>Integração de títulos</strong>
+  <nav>
+    <a href="/">Painel</a>
+    <a href="/arquivos">Arquivos</a>
+    <a href="/saidas">Saídas</a>
+    {% if usuario.pode_operar %}<a href="/testar">Testar arquivo</a>{% endif %}
+    {% if usuario.administra %}<a href="/cadastros">Cadastros</a>{% endif %}
+  </nav>
+  <form method="post" action="/sair"><span>{{ usuario.login }}</span> <button class="secundario">Sair</button></form>
+</header>
+{% endif %}
+<main>{% block conteudo %}{% endblock %}</main>
+</body>
+</html>
