@@ -79,9 +79,15 @@ class Resumo:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
 
 
+def criar_pastas_entrada(ambiente: Ambiente) -> None:
+    for nome in PASTAS_ENTRADA:
+        (ambiente.batimento_entrada / nome).mkdir(parents=True, exist_ok=True)
+
+
 def executar_batimento(
     ambiente: Ambiente, dia: date, opcoes: Opcoes = Opcoes(), avisar: Callable[[str], None] = log.info
 ) -> Resumo:
+    """`ambiente` precisa ser o do cliente (`Ambiente.do_cliente`)."""
     if dia > date.today():
         raise ErroOperacao("DIA_FUTURO", "O dia do batimento não pode ser futuro.")
     saida = ambiente.batimento_saida
@@ -93,6 +99,7 @@ def executar_batimento(
         )
     parcial = saida / f"{PREFIXO_PARCIAL}{uuid.uuid4().hex}"
     try:
+        criar_pastas_entrada(ambiente)
         parcial.mkdir(parents=True)
         _limpar_interrompidos(saida, parcial)
         resumo = _gerar(ambiente, dia, opcoes, parcial, avisar)
@@ -207,7 +214,9 @@ def _localizar_entradas(ambiente: Ambiente, dia: date, opcoes: Opcoes) -> dict[s
     raiz, limite = ambiente.batimento_entrada, ambiente.max_arquivo_bytes
     achadas = {
         # A confirmação vale só para a base da VIC, a única que chega sem data no nome.
-        nome: exigir(localizar(raiz / nome, dia, limite, opcoes.confirmar_data and nome == "vic"), nome)
+        nome: exigir(
+            localizar(raiz / nome, dia, limite, opcoes.confirmar_data and nome == "vic"), raiz / nome
+        )
         for nome in ("vic", "max", "judicial")
     }
     acordos = localizar(raiz / "acordos", dia, limite)

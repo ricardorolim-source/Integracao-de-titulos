@@ -118,9 +118,11 @@ def _iguais(solto: Entrada, pacote: Entrada) -> bool:
     return conta == interno.CRC
 
 
-def exigir(entrada: Entrada | None, pasta: str) -> Entrada:
+def exigir(entrada: Entrada | None, pasta: Path) -> Entrada:
     if entrada is None:
-        raise ErroOperacao("ENTRADA_AUSENTE", f"Falta o arquivo da pasta '{pasta}'.")
+        raise ErroOperacao(
+            "ENTRADA_AUSENTE", f"Falta o arquivo da pasta '{pasta.name}'. Coloque-o em {pasta.resolve()}."
+        )
     return entrada
 
 

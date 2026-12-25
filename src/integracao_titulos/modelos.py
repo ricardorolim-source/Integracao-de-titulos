@@ -407,13 +407,19 @@ class IntegracaoSaida(Base):
 
 
 class IntegracaoBatimento(Base):
-    """Pedido de batimento da VIC e o resultado. O resumo só tem quantidades, avisos e nomes de arquivo."""
+    """Pedido de batimento de um cliente. O resumo só tem quantidades, avisos e nomes de arquivo."""
 
     __tablename__ = "IntegracaoBatimentos"
-    __table_args__ = (_dominio("Status", StatusExecucao, "CK_IntegracaoBatimentos_Status"),)
+    __table_args__ = (
+        _dominio("Status", StatusExecucao, "CK_IntegracaoBatimentos_Status"),
+        Index("IX_IntegracaoBatimentos_Cliente", "IntegracaoCliente_ID", "Dia"),
+    )
 
     id: Mapped[int] = mapped_column("IntegracaoBatimento_ID", Integer, primary_key=True)
-    dia: Mapped[date] = mapped_column("Dia", Date, index=True)
+    integracao_id: Mapped[int] = mapped_column(
+        "IntegracaoCliente_ID", ForeignKey("IntegracaoClientes.IntegracaoCliente_ID")
+    )
+    dia: Mapped[date] = mapped_column("Dia", Date)
     status: Mapped[str] = mapped_column("Status", String(30), default=StatusExecucao.AGUARDANDO)
     confirmar_data: Mapped[bool] = mapped_column("ConfirmarData", Boolean, default=False)
     autorizar_inclusao: Mapped[bool] = mapped_column("AutorizarInclusao", Boolean, default=False)
@@ -427,6 +433,8 @@ class IntegracaoBatimento(Base):
     etapa: Mapped[str | None] = mapped_column("Etapa", Unicode(200))
     mensagem: Mapped[str | None] = mapped_column("Mensagem", UnicodeText)
     resumo_json: Mapped[str | None] = mapped_column("ResumoJson", UnicodeText)
+
+    integracao: Mapped[IntegracaoCliente] = relationship()
 
     @property
     def ativo(self) -> bool:

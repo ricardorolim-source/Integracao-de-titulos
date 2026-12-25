@@ -1,6 +1,7 @@
 """Telas de cadastro: clientes, origens, agenda, destino e usuários. Só para administradores."""
 
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
@@ -10,6 +11,7 @@ from sqlalchemy import ColumnElement, Select, case, distinct, false, func, selec
 from sqlalchemy.orm import InstrumentedAttribute, Session, selectinload
 from starlette.datastructures import FormData
 
+from ..batimento.rotina import criar_pastas_entrada
 from ..cadastro import ler_agendamento, ler_contrato, ler_origem
 from ..captura import Recursos
 from ..configuracao import Agendamento, ContratoCsv, OrigemDiretorio, OrigemSftp
@@ -202,6 +204,9 @@ def _rotas_clientes(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # no
 
         if erros := tentar(gravar):
             return tela_novo(request, usuario, dados, erros)
+        # Só uma facilidade: se falhar, o primeiro batimento cria as pastas ou mostra o motivo.
+        with suppress(OSError):
+            criar_pastas_entrada(recursos.ambiente.do_cliente(dados["codigo"].strip()))
         return redirecionar(f"/cadastros/clientes/{criados[0]}")
 
     def tela_cliente(

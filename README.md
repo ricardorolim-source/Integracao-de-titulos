@@ -57,8 +57,8 @@ Depois, defina no ambiente ou em um arquivo `.env`:
 | `INTEG_MAX_EXECUCOES_SIMULTANEAS` | `0` (sem limite geral). Máximo de execuções ao mesmo tempo, somando todos os agendadores do mesmo banco; use o mesmo valor em todos os servidores. Cada agendador executa uma por vez |
 | `INTEG_PASTAS_PERMITIDAS` | vazio. Pastas que o painel pode usar como origem ou para a lista de clientes a retirar, separadas por `;` |
 | `INTEG_SFTP_PERMITIDOS` | vazio. Credencial e servidor que o painel pode combinar, como `REFERENCIA@sftp.cliente.com.br:22`, separados por `;` |
-| `INTEG_BATIMENTO_ENTRADA` | `input`. Pasta com os arquivos recebidos para o batimento da VIC |
-| `INTEG_BATIMENTO_SAIDA` | `output`. Pasta dos arquivos gerados pelo batimento |
+| `INTEG_BATIMENTO_ENTRADA` | `input`. Arquivos recebidos para o batimento, com uma pasta por código de cliente |
+| `INTEG_BATIMENTO_SAIDA` | `output`. Arquivos gerados pelo batimento, com uma pasta por código de cliente |
 | `INTEG_COOKIE_SEGURO` | `false`; use `true` com HTTPS |
 
 ## Uso
@@ -119,15 +119,20 @@ Para encerrar um layout, publique uma nova versão com `vigencia_fim`. A versão
 | Execução parece parada | Abrir a execução: o quadro no topo diz se ela trabalha, espera ou parou |
 | Interromper uma execução | **Cancelar** no painel. Os arquivos que faltaram entram na próxima |
 | Apagar uma execução | **Excluir** no painel, se o CSV não foi baixado nem importado. Arquivos ainda na origem serão buscados de novo |
-| Apagar um cliente | **Excluir** em Cadastros, digitando o código. Apaga cadastro, layouts, execuções, arquivos, CSVs e histórico; fica só o registro `CLIENTE_EXCLUIDO` em `IntegracaoHistorico` |
+| Apagar um cliente | **Excluir** em Cadastros, digitando o código. Apaga cadastro, layouts, execuções, arquivos, CSVs, batimentos com a pasta de saída, e histórico; fica só o registro `CLIENTE_EXCLUIDO` em `IntegracaoHistorico` |
 
-### Batimento da VIC
+### Batimento
 
-Compara a base da VIC com o MAX e gera os arquivos de importação, com as regras do
+Compara a base do cliente com o MAX e gera os arquivos de importação, com as regras do
 [guia](docs/VIC_como_fazer_o_batimento_a_mao.pdf). Use **Batimento** no painel (com o agendador ligado) ou
-`integracao batimento --data AAAA-MM-DD`.
+`integracao batimento CODIGO --data AAAA-MM-DD`. As regras e as colunas são as da VIC: outro cliente só funciona se
+mandar os arquivos nesse mesmo formato.
 
-| Pasta de `input` | O que colocar | Qual arquivo vale |
+Cada cliente tem as suas pastas, com o **Código** do cadastro. Elas são criadas com o cliente, ou no primeiro
+batimento. Ao atualizar uma instalação em que `input` e `output` ainda não eram separadas, mova o conteúdo delas
+para a pasta do cliente.
+
+| Pasta de `input/CODIGO` | O que colocar | Qual arquivo vale |
 |---|---|---|
 | `vic` | `candiotto.csv` ou o ZIP | O gravado no dia do batimento; de outro dia, só com confirmação |
 | `max` | `MaxSmart_dd_mm_aa.csv` ou o ZIP | O que tem a data do dia no nome |
@@ -137,7 +142,7 @@ Compara a base da VIC com o MAX e gera os arquivos de importação, com as regra
 
 A base da VIC tem cerca de 450 MB: ajuste `INTEG_MAX_ARQUIVO_MB` (por exemplo, `1000`).
 
-A saída fica em `output/AAAA-MM-DD/`. Arquivo sem nenhuma linha não é criado.
+A saída fica em `output/CODIGO/AAAA-MM-DD/`. Arquivo sem nenhuma linha não é criado.
 
 | Pasta | Arquivos |
 |---|---|

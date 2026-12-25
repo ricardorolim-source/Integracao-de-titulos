@@ -17,7 +17,7 @@ from sqlalchemy import Engine, inspect, select, true
 
 from .ambiente import Ambiente
 from .armazenamento import Armazenamento
-from .banco import criar_motor, criar_sessoes, gerar_ddl_sqlserver
+from .banco import criar_motor, criar_sessoes, gerar_ddl_sqlserver, ligar_batimentos_ao_cliente
 from .batimento.rotina import Opcoes, executar_batimento
 from .cadastro import ler_origem, publicar
 from .captura import Recursos
@@ -50,6 +50,7 @@ def _conferir_tabelas(motor: Engine) -> None:
     esperadas = set(Base.metadata.tables)
     faltantes = esperadas - set(inspect(motor).get_table_names())
     if not faltantes:
+        _conferir_batimentos(motor)
         return
     if motor.dialect.name != "sqlite":
         raise ErroOperacao(
@@ -60,6 +61,19 @@ def _conferir_tabelas(motor: Engine) -> None:
     if faltantes == esperadas:
         raise ErroOperacao("BANCO_AUSENTE", "O banco ainda não foi criado. Execute: integracao criar-banco")
     Base.metadata.create_all(motor)
+    _conferir_batimentos(motor)
+
+
+def _conferir_batimentos(motor: Engine) -> None:
+    if motor.dialect.name == "sqlite":
+        ligar_batimentos_ao_cliente(motor)
+        return
+    colunas = {c["name"] for c in inspect(motor).get_columns("IntegracaoBatimentos")}
+    if "IntegracaoCliente_ID" not in colunas:
+        raise ErroOperacao(
+            "BANCO_DESATUALIZADO",
+            "A tabela IntegracaoBatimentos é de uma versão anterior. Siga o início de sql/005_batimento.sql.",
+        )
 
 
 def _criar_banco(args: argparse.Namespace, ambiente: Ambiente) -> None:
@@ -163,6 +177,8 @@ def _agendador(args: argparse.Namespace, ambiente: Ambiente) -> None:
 
 def _batimento(args: argparse.Namespace, ambiente: Ambiente) -> None:
     opcoes = Opcoes(args.confirmar_data, args.autorizar_inclusao, args.autorizar_devolucao, args.refazer)
+    _integracao_id(_recursos(ambiente), args.codigo)
+    ambiente = ambiente.do_cliente(args.codigo)
     resumo = executar_batimento(ambiente, args.data, opcoes, print)
     for nome, quantidade in resumo.numeros.items():
         print(f"  {nome}: {quantidade}")
@@ -226,7 +242,8 @@ def _montar_argumentos() -> argparse.ArgumentParser:
     comando("executar", _executar, "enfileira uma execução manual").add_argument("codigo")
     agendador = comando("agendador", _agendador, "processa agendas e fila continuamente")
     agendador.add_argument("--uma-vez", action="store_true", help="executa um ciclo e termina")
-    batimento = comando("batimento", _batimento, "faz o batimento da VIC de um dia, sem usar o banco")
+    batimento = comando("batimento", _batimento, "faz o batimento de um cliente, sem registrar no painel")
+    batimento.add_argument("codigo", help="código do cliente")
     batimento.add_argument("--data", type=date.fromisoformat, default=date.today(), help="AAAA-MM-DD")
     batimento.add_argument(
         "--confirmar-data", action="store_true", help="aceita a base da VIC gravada em outro dia"

@@ -4,7 +4,7 @@ import json
 from datetime import datetime
 
 from pydantic import TypeAdapter
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .calendario import proxima_execucao
@@ -47,6 +47,12 @@ def publicar(sessao: Session, config: Integracao, usuario: str, instante: dateti
     """Cria ou atualiza a integração. Quem chama é responsável pelo commit."""
     registro = sessao.scalar(select(IntegracaoCliente).where(IntegracaoCliente.codigo == config.codigo))
     if registro is None:
+        # No Windows, os dois códigos usariam as mesmas pastas.
+        parecido = select(IntegracaoCliente.codigo).where(
+            func.lower(IntegracaoCliente.codigo) == config.codigo.lower()
+        )
+        if (existente := sessao.scalar(parecido)) is not None:
+            raise ErroConfiguracao(f"Já existe o código '{existente}', que só difere em maiúsculas.")
         registro = IntegracaoCliente(codigo=config.codigo, pessoas_id=config.pessoas_id, nome=config.nome)
         sessao.add(registro)
     elif registro.pessoas_id != config.pessoas_id:

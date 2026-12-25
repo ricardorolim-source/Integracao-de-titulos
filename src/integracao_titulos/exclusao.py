@@ -7,6 +7,7 @@ from sqlalchemy import Select, delete, func, select, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
+from .armazenamento import Armazenamento
 from .cadastro import registrar_historico
 from .captura import Recursos
 from .erros import ErroOperacao
@@ -15,6 +16,7 @@ from .fila import CSV_ENTREGUE, ocupa_vaga, travar_cliente
 from .modelos import (
     IntegracaoAgendamento,
     IntegracaoArquivo,
+    IntegracaoBatimento,
     IntegracaoCliente,
     IntegracaoDestino,
     IntegracaoExecucao,
@@ -28,6 +30,7 @@ from .modelos import (
     IntegracaoRegistroErro,
     IntegracaoRegra,
     IntegracaoSaida,
+    StatusExecucao,
     agora,
 )
 
@@ -48,6 +51,7 @@ class ResumoCliente:
     arquivos: int
     saidas: int
     entregues: int  # CSVs já baixados ou importados, incluídos em `saidas`
+    batimentos: int
     impedimento: str | None
 
 
@@ -70,6 +74,20 @@ def resumir_cliente(sessao: Session, cliente_id: int, limite_minutos: int) -> Re
     trabalhando = sessao.scalar(
         _execucoes(cliente_id).where(ocupa_vaga(agora(), limite_minutos)).order_by(IntegracaoExecucao.id)
     )
+    batendo = sessao.scalar(
+        select(IntegracaoBatimento.id).where(
+            IntegracaoBatimento.integracao_id == cliente_id,
+            IntegracaoBatimento.status == StatusExecucao.EXECUTANDO,
+        )
+    )
+    impedimento = None
+    if trabalhando is not None:
+        impedimento = (
+            f"A execução {trabalhando} está em andamento ou ainda está parando. "
+            "Cancele-a, ou aguarde o fim dela, e abra esta tela de novo."
+        )
+    elif batendo is not None:
+        impedimento = f"O batimento {batendo} está em andamento. Aguarde o fim dele e abra esta tela de novo."
     return ResumoCliente(
         origens=contar(IntegracaoOrigem),
         layouts=contar(IntegracaoLayout),
@@ -78,10 +96,8 @@ def resumir_cliente(sessao: Session, cliente_id: int, limite_minutos: int) -> Re
         arquivos=contar(IntegracaoArquivo),
         saidas=contar(IntegracaoSaida, do_cliente),
         entregues=contar(IntegracaoSaida, do_cliente, CSV_ENTREGUE),
-        impedimento=None
-        if trabalhando is None
-        else f"A execução {trabalhando} está em andamento ou ainda está parando. "
-        "Cancele-a, ou aguarde o fim dela, e abra esta tela de novo.",
+        batimentos=contar(IntegracaoBatimento),
+        impedimento=impedimento,
     )
 
 
@@ -89,7 +105,7 @@ def excluir_cliente(recursos: Recursos, cliente_id: int, usuario: str, entregues
     """Apaga tudo de uma vez. Recusa se os CSVs que já saíram da aplicação não forem os confirmados."""
     try:
         with recursos.sessoes.begin() as sessao:
-            caminhos, pastas = _excluir_registros(
+            caminhos, codigo, exclusivo = _excluir_registros(
                 sessao, recursos, cliente_id, usuario, entregues_confirmados
             )
     except IntegrityError as erro:
@@ -103,20 +119,28 @@ def excluir_cliente(recursos: Recursos, cliente_id: int, usuario: str, entregues
             "BANCO_OCUPADO", "O banco estava ocupado e nada foi apagado. Tente de novo em instantes."
         ) from erro
     # Só depois da confirmação no banco: se ela falhasse, os registros apontariam para arquivos apagados.
-    restantes = apagar_do_disco(recursos, caminhos, f"cliente={cliente_id}")
+    dono, pastas = f"cliente={cliente_id}", recursos.armazenamento.pastas_do_cliente(codigo)
+    # A pasta inteira leva também o que ficou sem registro, como a captura interrompida. No Windows, ela
+    # serve ainda a um código que só difere em maiúsculas; nesse caso, valem só os caminhos gravados.
+    restantes = apagar_do_disco(recursos.armazenamento, (*caminhos, *(pastas if exclusivo else ())), dono)
     for pasta in pastas:
         recursos.armazenamento.apagar_pastas_vazias(pasta)
+    if exclusivo:
+        ambiente = recursos.ambiente
+        restantes += apagar_do_disco(Armazenamento(ambiente.batimento_saida), (codigo,), dono)
+        # Os arquivos recebidos para o batimento são de quem os colocou lá: só saem as pastas vazias.
+        Armazenamento(ambiente.batimento_entrada).apagar_pastas_vazias(codigo)
     if restantes:
         raise ErroOperacao(
             "ARQUIVOS_RESTANTES",
             f"O cliente foi excluído, mas {restantes} item(ns) não puderam ser apagados do disco. "
-            f"Feche os arquivos abertos e apague na pasta de dados: {' e '.join(pastas)}.",
+            f"Feche os arquivos abertos e apague a pasta {codigo} de originais, de saidas e do batimento.",
         )
 
 
 def _excluir_registros(
     sessao: Session, recursos: Recursos, cliente_id: int, usuario: str, entregues_confirmados: int
-) -> tuple[list[str], tuple[str, ...]]:
+) -> tuple[list[str], str, bool]:
     # Travado até o fim: nenhuma execução começa, e nada novo é ligado ao cliente.
     travar_cliente(sessao, cliente_id)
     cliente = sessao.get(IntegracaoCliente, cliente_id)
@@ -136,14 +160,10 @@ def _excluir_registros(
         ),
         *(armazenamento.pasta_execucao(codigo, i) for i in sessao.scalars(_execucoes(cliente_id))),
     ]
-    pastas = armazenamento.pastas_do_cliente(codigo)
-    # A pasta inteira leva também o que ficou sem registro, como a captura interrompida. No Windows, ela
-    # serve ainda a um código que só difere em maiúsculas; nesse caso, valem só os caminhos gravados.
     homonimo = select(IntegracaoCliente.id).where(
         func.lower(IntegracaoCliente.codigo) == codigo.lower(), IntegracaoCliente.id != cliente_id
     )
-    if sessao.scalar(homonimo.limit(1)) is None:
-        caminhos += pastas
+    exclusivo = sessao.scalar(homonimo.limit(1)) is None
     _apagar_execucoes(sessao, cliente_id, resumo)
     _apagar_cadastro(sessao, cliente_id)
     registrar_historico(
@@ -159,8 +179,9 @@ def _excluir_registros(
         arquivos=resumo.arquivos,
         csvs=resumo.saidas,
         csvs_entregues=resumo.entregues,
+        batimentos=resumo.batimentos,
     )
-    return caminhos, pastas
+    return caminhos, codigo, exclusivo
 
 
 def _apagar(sessao: Session, tabela, *condicoes) -> int:  # noqa: ANN001
@@ -199,6 +220,7 @@ def _apagar_cadastro(sessao: Session, cliente_id: int) -> None:
         IntegracaoAgendamento,
         IntegracaoDestino,
         IntegracaoOrigem,
+        IntegracaoBatimento,
         IntegracaoHistorico,
     ):
         _apagar(sessao, tabela, tabela.integracao_id == cliente_id)

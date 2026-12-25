@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +11,8 @@ from sqlalchemy.exc import OperationalError
 
 from conftest import CABECALHO, LINHA_A, LINHA_B, LINHA_INVALIDA, dados_integracao, dados_layout, gravar
 from integracao_titulos import exclusao
+from integracao_titulos.batimento.fila import enfileirar_batimento
+from integracao_titulos.batimento.rotina import Opcoes
 from integracao_titulos.erros import ErroOperacao
 from integracao_titulos.exclusao import excluir_cliente
 from integracao_titulos.execucoes import cancelar
@@ -17,6 +20,7 @@ from integracao_titulos.fila import enfileirar_coleta, enfileirar_reprocessament
 from integracao_titulos.manutencao import criar_rascunho_novo
 from integracao_titulos.modelos import (
     Base,
+    IntegracaoBatimento,
     IntegracaoCliente,
     IntegracaoExecucao,
     IntegracaoHistorico,
@@ -30,7 +34,7 @@ from integracao_titulos.usuarios import salvar_usuario
 from integracao_titulos.web.app import criar_app
 
 SENHA = "senha-de-teste-longa"
-SEM_CLIENTE = {"IntegracaoUsuarios", "IntegracaoBatimentos"}
+SEM_CLIENTE = {"IntegracaoUsuarios"}
 
 
 def coletar(recursos, cliente_id):
@@ -62,6 +66,12 @@ def dois(recursos, publicar_config, tmp_path):
         with recursos.sessoes.begin() as sessao:
             cliente = sessao.get_one(IntegracaoCliente, ids[-1])
             criar_rascunho_novo(sessao, cliente, "novo", "delimitado", "teste")
+            enfileirar_batimento(sessao, codigo, date(2026, 12, 23), Opcoes(), "teste")
+        ciclo(recursos)
+        ambiente = recursos.ambiente.do_cliente(codigo)
+        (ambiente.batimento_saida / "2026-12-23").mkdir(parents=True)
+        (ambiente.batimento_saida / "2026-12-23" / "baixa.csv").write_text("x")
+        (ambiente.batimento_entrada / "vic" / "base.csv").write_text("x")
     gravar(tmp_path / "alvo", "copia.csv", CABECALHO, LINHA_A, LINHA_INVALIDA)
     coletar(recursos, ids[0])
     with recursos.sessoes.begin() as sessao:
@@ -113,6 +123,20 @@ def test_nao_toca_no_outro_cliente_nem_na_pasta_de_origem(recursos, dois, tmp_pa
         assert sessao.scalars(select(IntegracaoCliente.codigo)).all() == ["outro"]
         assert sessao.scalars(select(IntegracaoExecucao.integracao_id)).all() == [dois[1]]
     coletar(recursos, dois[1])
+
+
+def test_leva_a_saida_do_batimento_e_deixa_a_entrada(recursos, dois):
+    excluir_cliente(recursos, dois[0], "ana", 0)
+    ambiente = recursos.ambiente
+    assert [p.name for p in ambiente.batimento_saida.iterdir()] == ["outro"]
+    assert [p.name for p in (ambiente.batimento_entrada / "alvo").rglob("*")] == ["vic", "base.csv"]
+
+
+def test_batimento_em_andamento_impede(recursos, dois):
+    with recursos.sessoes.begin() as sessao:
+        sessao.execute(update(IntegracaoBatimento).values(status="EXECUTANDO", sinal_em=agora()))
+    with pytest.raises(ErroOperacao, match="batimento 1 está em andamento"):
+        excluir_cliente(recursos, dois[0], "ana", 0)
 
 
 def sobra_de_captura(recursos):

@@ -17,9 +17,10 @@
 <li>Execuções: {{ resumo.execucoes }}</li>
 <li>Arquivos recebidos: {{ resumo.arquivos }}</li>
 <li>CSVs gerados: {{ resumo.saidas }}</li>
+<li>Batimentos e os arquivos gerados por eles: {{ resumo.batimentos }}</li>
 <li>Histórico do cliente</li>
 </ul>
-<p>Continuam como estão os arquivos na pasta de origem ou no SFTP, a senha guardada no cofre e os títulos já importados.</p>
+<p>Continuam como estão os arquivos na pasta de origem ou no SFTP, os que você colocou na pasta de entrada do batimento, a senha guardada no cofre e os títulos já importados.</p>
 {% if resumo.entregues %}<p class="alerta">CSVs já baixados ou importados: {{ resumo.entregues }}. Sem o registro deles, o sistema não avisa se os mesmos arquivos forem carregados de novo.</p>{% endif %}
 <p>Esta ação não pode ser desfeita. Se quiser só parar as execuções, desative o cliente.</p>
 <form method="post" class="cartao">

@@ -3,6 +3,7 @@
 import csv
 import json
 import os
+import shutil
 import zipfile
 from datetime import date, datetime, timedelta
 
@@ -16,7 +17,14 @@ from integracao_titulos.batimento.rotina import Opcoes, executar_batimento
 from integracao_titulos.batimento.tratamento import COLUNAS_MAX, COLUNAS_VIC
 from integracao_titulos.batimento.valores import ler_data, pontuar, telefone, valor_max, valor_vic
 from integracao_titulos.erros import ErroOperacao
-from integracao_titulos.modelos import IntegracaoBatimento, Perfil, StatusExecucao, agora
+from integracao_titulos.modelos import (
+    IntegracaoBatimento,
+    IntegracaoCliente,
+    IntegracaoHistorico,
+    Perfil,
+    StatusExecucao,
+    agora,
+)
 from integracao_titulos.motor.regras import cpf_valido
 from integracao_titulos.servico import ciclo
 from integracao_titulos.usuarios import salvar_usuario
@@ -77,10 +85,31 @@ def gravar_csv(caminho, colunas, linhas, dia=DIA):
     return caminho
 
 
+CLIENTE = "Vick"
+
+
+def do_cliente(recursos, codigo=CLIENTE):
+    return recursos.ambiente.do_cliente(codigo)
+
+
+def cadastrar(recursos, codigo, ativo=True):
+    with recursos.sessoes.begin() as sessao:
+        cliente = IntegracaoCliente(codigo=codigo, nome=f"Cliente {codigo}", pessoas_id=1, ativo=ativo)
+        sessao.add(cliente)
+        sessao.flush()
+        return cliente.id
+
+
+@pytest.fixture
+def recursos(recursos):
+    cadastrar(recursos, CLIENTE)
+    return recursos
+
+
 @pytest.fixture
 def pastas(recursos):
     """Os casos do guia: um cliente para cada situação, mais títulos em volume para não passar de 5%."""
-    raiz = recursos.ambiente.batimento_entrada
+    raiz = do_cliente(recursos).batimento_entrada
     cheio = [maximo(f"1-{n}", HUGO) for n in range(200)]
     gravar_csv(
         raiz / "vic" / "candiotto.csv",
@@ -139,11 +168,11 @@ def trocar(caminho, colunas, mudar):
 
 
 def rodar(recursos, dia=DIA, **opcoes):
-    return executar_batimento(recursos.ambiente, dia, Opcoes(**opcoes))
+    return executar_batimento(do_cliente(recursos), dia, Opcoes(**opcoes))
 
 
 def ler(recursos, subpasta, nome):
-    caminho = recursos.ambiente.batimento_saida / DIA.isoformat() / subpasta / f"{nome}_{SUFIXO}.csv"
+    caminho = do_cliente(recursos).batimento_saida / DIA.isoformat() / subpasta / f"{nome}_{SUFIXO}.csv"
     if not caminho.exists():
         return None
     with caminho.open(encoding="utf-8-sig", newline="") as arquivo:
@@ -201,7 +230,7 @@ def test_contatos_so_de_quem_entrou_sem_repetir(recursos, pastas):
 def test_sem_a_lista_de_acordos_nao_ha_devolucao_e_o_resto_sai(recursos, pastas):
     next((pastas / "acordos").iterdir()).unlink()
     resumo = rodar(recursos)
-    assert not (recursos.ambiente.batimento_saida / DIA.isoformat() / "devolucao").exists()
+    assert not (do_cliente(recursos).batimento_saida / DIA.isoformat() / "devolucao").exists()
     assert ler(recursos, "baixa", "Baixa_VIC_1_extra")
     assert ler(recursos, "blacklist", "Devolucao_Blacklist_Sem_Baixa_VIC_1_extra")
     assert "acordo aberto" in resumo.avisos[0]
@@ -318,7 +347,7 @@ def _falha(recursos, codigo, **opcoes):
         rodar(recursos, **opcoes)
     assert erro.value.codigo == codigo
     # Nada pela metade fica na pasta de saída.
-    saida = recursos.ambiente.batimento_saida
+    saida = do_cliente(recursos).batimento_saida
     assert not saida.exists() or not list(saida.glob(".parcial_*"))
     return erro.value.mensagem
 
@@ -393,7 +422,7 @@ def test_refazer_guarda_a_pasta_anterior(recursos, pastas):
     rodar(recursos)
     _falha(recursos, "BATIMENTO_JA_FEITO")
     rodar(recursos, refazer=True)
-    nomes = sorted(p.name for p in recursos.ambiente.batimento_saida.iterdir())
+    nomes = sorted(p.name for p in do_cliente(recursos).batimento_saida.iterdir())
     assert nomes[0] == "2026-12-23" and nomes[1].startswith("2026-12-23_substituida_")
 
 
@@ -408,11 +437,11 @@ def test_falha_na_troca_devolve_a_pasta_anterior(recursos, pastas, monkeypatch):
 
     monkeypatch.setattr(rotina.os, "rename", falhar)
     _falha(recursos, "PASTA_INACESSIVEL", refazer=True)
-    assert [p.name for p in recursos.ambiente.batimento_saida.iterdir()] == ["2026-12-23"]
+    assert [p.name for p in do_cliente(recursos).batimento_saida.iterdir()] == ["2026-12-23"]
 
 
 def test_base_que_mudou_muito_de_tamanho_gera_aviso(recursos, pastas):
-    anterior = recursos.ambiente.batimento_saida / "2026-12-22"
+    anterior = do_cliente(recursos).batimento_saida / "2026-12-22"
     anterior.mkdir(parents=True)
     (anterior / "resumo.json").write_text(json.dumps({"numeros": {"vic_lidas": 900}}))
     resumo = rodar(recursos)
@@ -504,10 +533,10 @@ def entrar(navegador, login="operadora"):
 def test_tela_pede_acompanha_e_baixa(recursos, navegador):
     entrar(navegador)
     assert "Nenhum batimento" in navegador.get("/batimento").text
-    resposta = navegador.post("/batimento", data={"dia": DIA.isoformat()})
+    resposta = navegador.post("/batimento", data={"cliente": CLIENTE, "dia": DIA.isoformat()})
     assert resposta.headers["location"] == "/batimento/1"
     assert "Na fila" in navegador.get("/batimento/1").text
-    assert navegador.post("/batimento", data={"dia": DIA.isoformat()}).status_code == 409
+    assert navegador.post("/batimento", data={"cliente": CLIENTE, "dia": DIA.isoformat()}).status_code == 409
 
     assert ciclo(recursos) == 1
     texto = navegador.get("/batimento/1").text
@@ -518,7 +547,7 @@ def test_tela_pede_acompanha_e_baixa(recursos, navegador):
     assert navegador.get("/batimento/1/arquivos/99").status_code == 404
     assert navegador.get("/batimento/9").status_code == 404
 
-    navegador.post("/batimento", data={"dia": DIA.isoformat(), "refazer": "true"})
+    navegador.post("/batimento", data={"cliente": CLIENTE, "dia": DIA.isoformat(), "refazer": "true"})
     ciclo(recursos)
     assert "refeito" in navegador.get("/batimento/1").text
     assert navegador.get("/batimento/1/arquivos/0").status_code == 409
@@ -527,17 +556,17 @@ def test_tela_pede_acompanha_e_baixa(recursos, navegador):
 
 def test_consulta_ve_mas_nao_pede_nem_baixa(recursos, navegador):
     entrar(navegador)
-    navegador.post("/batimento", data={"dia": DIA.isoformat()})
+    navegador.post("/batimento", data={"cliente": CLIENTE, "dia": DIA.isoformat()})
     ciclo(recursos)
     entrar(navegador, "leitor")
     assert "Baixar CSV" not in navegador.get("/batimento/1").text
     assert navegador.get("/batimento/1/arquivos/0").status_code == 403
-    assert navegador.post("/batimento", data={"dia": DIA.isoformat()}).status_code == 403
+    assert navegador.post("/batimento", data={"cliente": CLIENTE, "dia": DIA.isoformat()}).status_code == 403
 
 
 def _pedir(recursos, **valores):
     with recursos.sessoes.begin() as sessao:
-        pedido = fila.enfileirar_batimento(sessao, DIA, Opcoes(), "teste")
+        pedido = fila.enfileirar_batimento(sessao, CLIENTE, DIA, Opcoes(), "teste")
         for nome, valor in valores.items():
             setattr(pedido, nome, valor)
         return pedido.id
@@ -574,7 +603,7 @@ def test_batimento_interrompido_libera_a_fila(recursos, pastas):
 def test_um_batimento_por_vez(recursos):
     _pedir(recursos, status=StatusExecucao.EXECUTANDO, sinal_em=agora())
     with recursos.sessoes.begin() as sessao:
-        sessao.add(IntegracaoBatimento(dia=DIA, solicitado_por="teste"))
+        sessao.add(IntegracaoBatimento(integracao_id=1, dia=DIA, solicitado_por="teste"))
     assert ciclo(recursos) == 0
 
 
@@ -620,7 +649,7 @@ def test_dois_batimentos_do_mesmo_dia_ao_mesmo_tempo(recursos, pastas, monkeypat
     gerar = rotina._gerar
 
     def gerar_enquanto_outro_termina(*argumentos):
-        (recursos.ambiente.batimento_saida / DIA.isoformat()).mkdir()
+        (do_cliente(recursos).batimento_saida / DIA.isoformat()).mkdir()
         return gerar(*argumentos)
 
     monkeypatch.setattr(rotina, "_gerar", gerar_enquanto_outro_termina)
@@ -629,8 +658,67 @@ def test_dois_batimentos_do_mesmo_dia_ao_mesmo_tempo(recursos, pastas, monkeypat
 
 def test_painel_nao_entrega_arquivo_trocado_por_fora(recursos, navegador):
     entrar(navegador)
-    navegador.post("/batimento", data={"dia": DIA.isoformat()})
+    navegador.post("/batimento", data={"cliente": CLIENTE, "dia": DIA.isoformat()})
     ciclo(recursos)
-    arquivo = next((recursos.ambiente.batimento_saida / DIA.isoformat() / "max_tratada").iterdir())
+    arquivo = next((do_cliente(recursos).batimento_saida / DIA.isoformat() / "max_tratada").iterdir())
     arquivo.write_text("outro")
     assert navegador.get("/batimento/1/arquivos/0").status_code == 409
+
+
+def test_cada_cliente_tem_as_suas_pastas_e_os_seus_batimentos(recursos, navegador):
+    cadastrar(recursos, "Outro")
+    cadastrar(recursos, "Parado", ativo=False)
+    entrar(navegador)
+    tela = navegador.get("/batimento").text
+    assert all(f'<option value="{c}"' in tela for c in ("Outro", "Parado", "Vick"))
+    for codigo in ("Outro", "Vick"):  # os dois entram na fila; o mesmo cliente, não
+        dados = {"cliente": codigo, "dia": DIA.isoformat()}
+        assert navegador.post("/batimento", data=dados).status_code == 303
+        assert navegador.post("/batimento", data=dados).status_code == 409
+    for codigo in ("../fora", "vick", ""):
+        dados = {"cliente": codigo, "dia": DIA.isoformat()}
+        assert navegador.post("/batimento", data=dados).status_code in (409, 422)
+    assert 'http-equiv="refresh"' not in navegador.get("/batimento").text  # apagaria o formulário
+    assert ciclo(recursos) == 2
+
+    # O outro cliente não enxerga os arquivos da Vick, e a mensagem mostra onde colocar os dele.
+    sem_arquivos = navegador.get("/batimento/1").text
+    assert "Batimento Outro" in sem_arquivos and "ENTRADA_AUSENTE" in sem_arquivos
+    entrada = recursos.ambiente.batimento_entrada / "Outro"
+    assert str(entrada / "vic") in sem_arquivos
+    assert sorted(p.name for p in entrada.iterdir()) == sorted(rotina.PASTAS_ENTRADA)
+    assert (recursos.ambiente.batimento_saida / "Vick" / DIA.isoformat() / "baixa").is_dir()
+    assert list((recursos.ambiente.batimento_saida / "Outro").iterdir()) == []
+
+    lista = navegador.get("/batimento?cliente=Vick").text
+    assert '<option value="Vick" selected' in lista
+    assert "/batimento/2" in lista and "/batimento/1" not in lista
+    assert "/batimento/1" in navegador.get("/batimento?cliente=inexistente").text
+    with recursos.sessoes() as sessao:
+        eventos = sessao.query(IntegracaoHistorico).filter_by(evento="BATIMENTO_SOLICITADO").all()
+    assert [e.integracao_id for e in eventos] == [2, 1]
+
+
+def test_cliente_inativo_tambem_pode(recursos, navegador):
+    cadastrar(recursos, "Parado", ativo=False)
+    entrar(navegador)
+    dados = {"cliente": "Parado", "dia": DIA.isoformat()}
+    assert navegador.post("/batimento", data=dados).status_code == 303
+
+
+def test_refazer_de_um_cliente_nao_invalida_o_do_outro(recursos, navegador):
+    cadastrar(recursos, "Outro")
+    shutil.copytree(do_cliente(recursos).batimento_entrada, do_cliente(recursos, "Outro").batimento_entrada)
+    entrar(navegador)
+    for codigo in ("Vick", "Outro"):
+        navegador.post("/batimento", data={"cliente": codigo, "dia": DIA.isoformat()})
+    ciclo(recursos)
+    assert navegador.get("/batimento/1/arquivos/0").status_code == 200
+    assert navegador.get("/batimento/2/arquivos/0").status_code == 200
+
+
+def test_com_um_so_cliente_ele_ja_vem_escolhido(recursos, navegador):
+    entrar(navegador)
+    tela = navegador.get("/batimento").text
+    assert '<option value="Vick" selected' in tela and "Ver batimentos do cliente" not in tela
+    assert str(do_cliente(recursos).batimento_entrada) in tela

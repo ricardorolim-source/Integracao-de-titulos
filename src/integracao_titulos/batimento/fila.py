@@ -7,26 +7,38 @@ from contextlib import contextmanager
 from datetime import date, timedelta
 
 from sqlalchemy import exists, select, update
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, joinedload
 
 from ..andamento import INTERVALO_BATIMENTO_SEGUNDOS
 from ..banco import Sessoes
 from ..cadastro import registrar_historico
 from ..captura import Recursos
 from ..erros import ErroOperacao, ExecucaoEncerrada
-from ..modelos import IntegracaoBatimento, StatusExecucao, agora
+from ..modelos import IntegracaoBatimento, IntegracaoCliente, StatusExecucao, agora
 from .rotina import Opcoes, Resumo, executar_batimento
 
 log = logging.getLogger(__name__)
 ATIVOS = (StatusExecucao.AGUARDANDO, StatusExecucao.EXECUTANDO)
 
 
-def enfileirar_batimento(sessao: Session, dia: date, opcoes: Opcoes, usuario: str) -> IntegracaoBatimento:
+def enfileirar_batimento(
+    sessao: Session, codigo: str, dia: date, opcoes: Opcoes, usuario: str
+) -> IntegracaoBatimento:
     if dia > date.today():
         raise ErroOperacao("DIA_FUTURO", "O dia do batimento não pode ser futuro.")
-    if sessao.scalar(select(IntegracaoBatimento.id).where(IntegracaoBatimento.status.in_(ATIVOS)).limit(1)):
-        raise ErroOperacao("BATIMENTO_EM_ANDAMENTO", "Já há um batimento na fila ou em execução.")
+    # Vale também para cliente inativo: ativar exige origem e layout, que o batimento não usa.
+    cliente_id = sessao.scalar(select(IntegracaoCliente.id).where(IntegracaoCliente.codigo == codigo))
+    if cliente_id is None:
+        raise ErroOperacao("INTEGRACAO_AUSENTE", "Escolha um cliente da lista.")
+    ativos = select(IntegracaoBatimento.id).where(
+        IntegracaoBatimento.integracao_id == cliente_id, IntegracaoBatimento.status.in_(ATIVOS)
+    )
+    if sessao.scalar(ativos.limit(1)):
+        raise ErroOperacao(
+            "BATIMENTO_EM_ANDAMENTO", "Este cliente já tem um batimento na fila ou em execução."
+        )
     pedido = IntegracaoBatimento(
+        integracao_id=cliente_id,
         dia=dia,
         confirmar_data=opcoes.confirmar_data,
         autorizar_inclusao=opcoes.autorizar_inclusao,
@@ -36,7 +48,9 @@ def enfileirar_batimento(sessao: Session, dia: date, opcoes: Opcoes, usuario: st
     )
     sessao.add(pedido)
     sessao.flush()
-    registrar_historico(sessao, None, usuario, "BATIMENTO_SOLICITADO", batimento_id=pedido.id, dia=str(dia))
+    registrar_historico(
+        sessao, cliente_id, usuario, "BATIMENTO_SOLICITADO", batimento_id=pedido.id, dia=str(dia)
+    )
     return pedido
 
 
@@ -70,7 +84,12 @@ def _reivindicar(sessoes: Sessoes) -> IntegracaoBatimento | None:
     with sessoes.begin() as sessao:
         pedido = sessao.scalar(
             select(IntegracaoBatimento)
-            .where(IntegracaoBatimento.status == StatusExecucao.AGUARDANDO)
+            .options(joinedload(IntegracaoBatimento.integracao))
+            .where(
+                IntegracaoBatimento.status == StatusExecucao.AGUARDANDO,
+                # Sem dono, só os de um banco antigo com vários clientes: não há pasta para eles.
+                IntegracaoBatimento.integracao_id.is_not(None),
+            )
             .order_by(IntegracaoBatimento.id)
             .limit(1)
         )
@@ -96,6 +115,8 @@ def _executar(recursos: Recursos, pedido: IntegracaoBatimento) -> None:
         pedido.confirmar_data, pedido.autorizar_inclusao, pedido.autorizar_devolucao, pedido.refazer
     )
 
+    ambiente = recursos.ambiente.do_cliente(pedido.integracao.codigo)
+
     def avisar(etapa: str) -> None:
         if not _atualizar(recursos.sessoes, pedido.id, etapa=etapa, sinal_em=agora()):
             raise ExecucaoEncerrada
@@ -103,7 +124,7 @@ def _executar(recursos: Recursos, pedido: IntegracaoBatimento) -> None:
     resumo: Resumo | None = None
     try:
         with _manter_vivo(recursos.sessoes, pedido.id):
-            resumo = executar_batimento(recursos.ambiente, pedido.dia, opcoes, avisar)
+            resumo = executar_batimento(ambiente, pedido.dia, opcoes, avisar)
         status = StatusExecucao.SUCESSO_COM_REJEICOES if resumo.avisos else StatusExecucao.SUCESSO
         mensagem = None
     except ErroOperacao as erro:

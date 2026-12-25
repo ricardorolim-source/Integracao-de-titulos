@@ -82,6 +82,18 @@ def test_ciclo_completo_pela_linha_de_comando(executar_cli, csv_exemplo, tmp_pat
     assert codigo == 1 and "INTEGRACAO_AUSENTE" in texto
 
 
+def test_codigo_que_so_difere_em_maiusculas_e_recusado(executar_cli, tmp_path):
+    outro = tmp_path / "outro.yaml"
+    outro.write_text(
+        EXEMPLO.read_text("utf-8").replace("codigo: cliente-exemplo", "codigo: CLIENTE-exemplo"), "utf-8"
+    )
+    executar_cli("criar-banco")
+    assert executar_cli("publicar", EXEMPLO)[0] == 0
+    codigo, texto = executar_cli("publicar", outro)
+    assert codigo == 1 and "maiúsculas" in texto
+    assert executar_cli("publicar", EXEMPLO)[0] == 0
+
+
 def test_yaml_invalido_mostra_o_campo_com_problema(tmp_path):
     ruim = tmp_path / "x.yaml"
     ruim.write_text(EXEMPLO.read_text("utf-8").replace("cron: ", "cronn: "), "utf-8")
@@ -138,16 +150,49 @@ def test_banco_local_antigo_ganha_a_tabela_nova_sem_perder_dados(executar_cli, t
     banco.close()
 
 
+@pytest.mark.parametrize(("outro_cliente", "dono"), [(False, 1), (True, None)])
+def test_batimentos_antigos_passam_para_o_unico_cliente(executar_cli, tmp_path, outro_cliente, dono):
+    executar_cli("criar-banco")
+    executar_cli("publicar", EXEMPLO)
+    with sqlite3.connect(tmp_path / "cli.db") as banco:
+        banco.execute("DROP INDEX IX_IntegracaoBatimentos_Cliente")
+        banco.execute("DROP TABLE IntegracaoBatimentos")
+        banco.execute("CREATE TABLE IntegracaoBatimentos (IntegracaoBatimento_ID INTEGER PRIMARY KEY)")
+        banco.execute("INSERT INTO IntegracaoBatimentos VALUES (7)")
+        if outro_cliente:
+            banco.execute(
+                "INSERT INTO IntegracaoClientes (Pessoas_ID, Codigo, Nome, Ativo, CriadoEm) "
+                "VALUES (2, 'b', 'B', 1, '2026-01-01')"
+            )
+    banco.close()
+    for _ in range(2):
+        assert "INTEGRACAO_AUSENTE" in executar_cli("executar", "inexistente")[1]
+    with sqlite3.connect(tmp_path / "cli.db") as banco:
+        assert banco.execute("SELECT * FROM IntegracaoBatimentos").fetchall() == [(7, dono)]
+    banco.close()
+
+
 def test_sql_server_desatualizado_pede_o_script(monkeypatch):
     motor = SimpleNamespace(dialect=SimpleNamespace(name="mssql"))
     presentes = [t for t in Base.metadata.tables if t != "IntegracaoExecucaoEtapas"]
     monkeypatch.setattr(cli, "inspect", lambda _motor: SimpleNamespace(get_table_names=lambda: presentes))
     with pytest.raises(ErroOperacao, match="IntegracaoExecucaoEtapas"):
         cli._conferir_tabelas(motor)
+    inspetor = SimpleNamespace(
+        get_table_names=lambda: list(Base.metadata.tables), get_columns=lambda _tabela: [{"name": "Dia"}]
+    )
+    monkeypatch.setattr(cli, "inspect", lambda _motor: inspetor)
+    with pytest.raises(ErroOperacao, match="005_batimento"):
+        cli._conferir_tabelas(motor)
 
 
 def test_batimento_pela_linha_de_comando(executar_cli, monkeypatch, tmp_path):
     monkeypatch.setenv("INTEG_BATIMENTO_ENTRADA", str(tmp_path / "input"))
     monkeypatch.setenv("INTEG_BATIMENTO_SAIDA", str(tmp_path / "output"))
-    codigo, texto = executar_cli("batimento", "--data", "2026-12-23")
+    executar_cli("criar-banco")
+    codigo, texto = executar_cli("batimento", "cliente-exemplo", "--data", "2026-12-23")
+    assert codigo == 1 and "INTEGRACAO_AUSENTE" in texto
+    executar_cli("publicar", EXEMPLO)
+    codigo, texto = executar_cli("batimento", "cliente-exemplo", "--data", "2026-12-23")
     assert codigo == 1 and "ENTRADA_AUSENTE" in texto
+    assert (tmp_path / "input" / "cliente-exemplo" / "vic").is_dir()

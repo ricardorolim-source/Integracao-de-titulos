@@ -12,7 +12,7 @@ __pycache__/
 # Arquivo temporário do SQLite, recriado sozinho.
 *.db-shm
 # Batimento: arquivos reais recebidos e gerados. Só a estrutura de pastas vai para o repositório.
-/input/*/*
+/input/*
 /output/*
-!/input/*/.gitkeep
+!/input/.gitkeep
 !/output/.gitkeep

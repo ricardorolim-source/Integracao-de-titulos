@@ -1,4 +1,4 @@
-"""Tela do batimento da VIC: pedir, acompanhar e baixar os arquivos."""
+"""Tela do batimento de cada cliente: pedir, acompanhar e baixar os arquivos."""
 
 import json
 from datetime import date
@@ -7,7 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from ..batimento.entradas import resumo_sha256
 from ..batimento.fila import enfileirar_batimento
@@ -15,7 +15,7 @@ from ..batimento.rotina import Opcoes
 from ..cadastro import registrar_historico
 from ..captura import Recursos
 from ..erros import ErroOperacao
-from ..modelos import IntegracaoBatimento
+from ..modelos import IntegracaoBatimento, IntegracaoCliente
 from .seguranca import Leitor, Operador
 
 BATIMENTOS_NA_LISTA = 30
@@ -44,7 +44,11 @@ def _vigente(sessao: Session, pedido: IntegracaoBatimento) -> bool:
     """Refazer troca a pasta do dia: só o último resultado do dia corresponde aos arquivos do disco."""
     ultimo = sessao.scalar(
         select(IntegracaoBatimento.id)
-        .where(IntegracaoBatimento.dia == pedido.dia, IntegracaoBatimento.resumo_json.is_not(None))
+        .where(
+            IntegracaoBatimento.integracao_id == pedido.integracao_id,
+            IntegracaoBatimento.dia == pedido.dia,
+            IntegracaoBatimento.resumo_json.is_not(None),
+        )
         .order_by(IntegracaoBatimento.id.desc())
         .limit(1)
     )
@@ -55,22 +59,42 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
     rotas = APIRouter(prefix="/batimento")
 
     def obter(sessao: Session, batimento_id: int) -> IntegracaoBatimento:
-        pedido = sessao.get(IntegracaoBatimento, batimento_id)
-        if pedido is None:
+        pedido = sessao.get(
+            IntegracaoBatimento, batimento_id, options=[joinedload(IntegracaoBatimento.integracao)]
+        )
+        if pedido is None or pedido.integracao is None:
             raise HTTPException(404, "Batimento não encontrado.")
         return pedido
 
     @rotas.get("")
-    def listar(request: Request, usuario: Leitor) -> Response:
+    def listar(request: Request, usuario: Leitor, cliente: str = "") -> Response:
         with recursos.sessoes() as sessao:
-            pedidos = sessao.scalars(
-                select(IntegracaoBatimento).order_by(IntegracaoBatimento.id.desc()).limit(BATIMENTOS_NA_LISTA)
+            clientes = sessao.execute(
+                select(IntegracaoCliente.codigo, IntegracaoCliente.ativo).order_by(IntegracaoCliente.codigo)
             ).all()
+            codigos = [c.codigo for c in clientes]
+            if len(codigos) == 1:
+                cliente = codigos[0]
+            elif cliente not in codigos:
+                cliente = ""
+            consulta = (
+                select(IntegracaoBatimento)
+                .join(IntegracaoBatimento.integracao)
+                .options(contains_eager(IntegracaoBatimento.integracao))
+                .order_by(IntegracaoBatimento.id.desc())
+                .limit(BATIMENTOS_NA_LISTA)
+            )
+            if cliente:
+                consulta = consulta.where(IntegracaoCliente.codigo == cliente)
+            pedidos = sessao.scalars(consulta).all()
         return pagina(
             request,
             "batimentos.html",
             usuario=usuario,
             pedidos=pedidos,
+            clientes=clientes,
+            cliente=cliente,
+            entrada=recursos.ambiente.do_cliente(cliente or "CÓDIGO").batimento_entrada.resolve(),
             hoje=date.today().isoformat(),
             limite=BATIMENTOS_NA_LISTA,
         )
@@ -78,6 +102,7 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
     @rotas.post("")
     def pedir(
         usuario: Operador,
+        cliente: Annotated[str, Form()],
         dia: Annotated[date, Form()],
         confirmar_data: Annotated[bool, Form()] = False,
         autorizar_inclusao: Annotated[bool, Form()] = False,
@@ -86,7 +111,7 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
     ) -> Response:
         opcoes = Opcoes(confirmar_data, autorizar_inclusao, autorizar_devolucao, refazer)
         with recursos.sessoes.begin() as sessao:
-            batimento_id = enfileirar_batimento(sessao, dia, opcoes, usuario.login).id
+            batimento_id = enfileirar_batimento(sessao, cliente, dia, opcoes, usuario.login).id
         return RedirectResponse(f"/batimento/{batimento_id}", status_code=303)
 
     @rotas.get("/{batimento_id}")
@@ -117,7 +142,8 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
                     "BATIMENTO_SUBSTITUIDO", "Este batimento foi refeito. Baixe os arquivos do mais recente."
                 )
             relativo = arquivos[posicao]["caminho"]
-            raiz = (recursos.ambiente.batimento_saida / pedido.dia.isoformat()).resolve()
+            saida = recursos.ambiente.do_cliente(pedido.integracao.codigo).batimento_saida
+            raiz = (saida / pedido.dia.isoformat()).resolve()
             caminho = (raiz / relativo).resolve()
             if not caminho.is_relative_to(raiz) or not caminho.is_file():
                 raise ErroOperacao("ARQUIVO_AUSENTE", "O arquivo não está mais na pasta de saída.")
@@ -128,7 +154,7 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
                 )
             registrar_historico(
                 sessao,
-                None,
+                pedido.integracao_id,
                 usuario.login,
                 "BATIMENTO_BAIXADO",
                 batimento_id=batimento_id,

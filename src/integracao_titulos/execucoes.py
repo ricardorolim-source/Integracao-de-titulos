@@ -9,6 +9,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .armazenamento import Armazenamento
 from .cadastro import registrar_historico
 from .captura import Recursos
 from .erros import ErroOperacao
@@ -145,7 +146,7 @@ def excluir(recursos: Recursos, execucao_id: int, usuario: str) -> None:
             "EXECUCAO_EM_USO", "Outra execução passou a usar estes arquivos. Abra a tela de novo."
         ) from erro
     # Só depois da confirmação no banco: se ela falhasse, os registros apontariam para arquivos apagados.
-    restantes = apagar_do_disco(recursos, caminhos, f"execucao={execucao_id}")
+    restantes = apagar_do_disco(recursos.armazenamento, caminhos, f"execucao={execucao_id}")
     if restantes:
         raise ErroOperacao(
             "ARQUIVOS_RESTANTES",
@@ -154,12 +155,12 @@ def excluir(recursos: Recursos, execucao_id: int, usuario: str) -> None:
         )
 
 
-def apagar_do_disco(recursos: Recursos, caminhos: Iterable[str], dono: str) -> int:
+def apagar_do_disco(armazenamento: Armazenamento, caminhos: Iterable[str], dono: str) -> int:
     """Apaga o que conseguir e devolve quantos itens restaram."""
     restantes = 0
     for caminho in caminhos:
         try:
-            recursos.armazenamento.apagar(caminho)
+            armazenamento.apagar(caminho)
         except OSError as erro:
             restantes += 1
             log.error("%s não apagou %s: %s", dono, caminho, type(erro).__name__)

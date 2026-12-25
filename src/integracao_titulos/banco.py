@@ -51,6 +51,31 @@ def criar_motor(url: str) -> Engine:
     return motor
 
 
+def ligar_batimentos_ao_cliente(motor: Engine) -> None:
+    """Atualiza um SQLite criado quando o batimento ainda não era por cliente.
+
+    Com um só cliente, os batimentos antigos são dele. Com vários, não há como saber: ficam sem dono e não
+    aparecem no painel.
+    """
+
+    colunas = "SELECT name FROM pragma_table_info('IntegracaoBatimentos')"
+    with motor.connect() as conexao:
+        # Trava antes de olhar: o painel e o agendador podem iniciar juntos. Sem o BEGIN, o driver
+        # confirmaria o ALTER sozinho, e uma queda antes do UPDATE deixaria os batimentos sem dono.
+        conexao.exec_driver_sql("BEGIN IMMEDIATE")
+        if "IntegracaoCliente_ID" not in conexao.exec_driver_sql(colunas).scalars().all():
+            conexao.exec_driver_sql(
+                "ALTER TABLE IntegracaoBatimentos ADD COLUMN IntegracaoCliente_ID INTEGER "
+                "REFERENCES IntegracaoClientes (IntegracaoCliente_ID)"
+            )
+            conexao.exec_driver_sql(
+                "UPDATE IntegracaoBatimentos "
+                "SET IntegracaoCliente_ID = (SELECT MIN(IntegracaoCliente_ID) FROM IntegracaoClientes) "
+                "WHERE (SELECT COUNT(*) FROM IntegracaoClientes) = 1"
+            )
+        conexao.commit()
+
+
 def criar_sessoes(motor: Engine) -> Sessoes:
     return sessionmaker(motor, expire_on_commit=False)
 
