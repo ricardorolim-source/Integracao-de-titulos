@@ -141,7 +141,7 @@ Ficam em **Cadastros**, no cliente, em **Regras do batimento**. Só o administra
 
 Um cliente novo começa por uma cópia do modelo da VIC, que tem os valores do
 [guia](docs/VIC_como_fazer_o_batimento_a_mao.pdf), ou das regras de outro cliente; o CNPJ do
-credor e os nomes de saída não são copiados. As mudanças ficam em um rascunho
+credor e os nomes de saída não são copiados. O botão **Alterar** de cada parte abre um rascunho, que não vale
 até **Publicar**; a tela mostra o que muda e confere o começo dos últimos arquivos recebidos. Cada publicação é uma
 versão, e o batimento registra a que usou. **Sem regras publicadas, o cliente não faz batimento.**
 

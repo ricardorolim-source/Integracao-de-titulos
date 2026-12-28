@@ -397,6 +397,19 @@ def test_versao_antiga_que_nao_vale_mais_e_explicada(recursos, abrir):
 BASE = "/cadastros/clientes/1/batimento"
 
 
+def test_cada_parte_tem_o_seu_botao_de_alterar(abrir):
+    nav = abrir()
+    assert nav.http.get(BASE).text.count('name="secao"') == 9
+    assert nav.http.post(f"{BASE}/rascunho", data={"origem": "atual", "secao": "nada"}).status_code == 404
+    dados = {"origem": "atual", "secao": "cobranca"}
+    resposta = nav.http.post(f"{BASE}/rascunho", data=dados, follow_redirects=False)
+    assert resposta.headers["location"] == f"{BASE}/secoes/cobranca"
+    nav.salvar(f"{BASE}/secoes/cobranca", dias_incluir="121")
+    com_rascunho = nav.http.get(BASE).text
+    assert "→ 121" in com_rascunho and f'action="{BASE}/publicar"' in com_rascunho
+    assert com_rascunho.count(f'href="{BASE}/secoes/') == 9
+
+
 def test_alterar_conferir_e_publicar_pela_tela(abrir, recursos, pastas):
     nav = abrir()
     pagina = nav.http.get(BASE).text

@@ -17,7 +17,7 @@
 {% endfor %}</tbody></table></div>{% endif %}
 <p class="linha">{% if not problemas_regras and (mudancas or not historico) %}{{ botao(base ~ "/publicar", "Publicar", {"revisao": rascunho.revisao}, "") }}{% endif %} {{ botao(base ~ "/descartar", "Descartar rascunho", {"revisao": rascunho.revisao}) }}</p>
 {% elif historico %}
-<p>Publicada por {{ historico[0][0].atualizado_por }} em {{ historico[0][0].atualizado_em|data }}.</p>
+<p>Publicada por {{ historico[0][0].atualizado_por }} em {{ historico[0][0].atualizado_em|data }}. Para mudar, use o botão Alterar da parte desejada. A mudança fica em um rascunho e só passa a valer depois que você publicar.</p>
 {{ botao(base ~ "/rascunho", "Alterar as regras", {"origem": "atual"}, "") }}
 {% else %}
 <p>Este cliente ainda não tem regras, então não pode fazer batimento. Comece por uma cópia e ajuste o que for diferente. O CNPJ do credor, o nome nos arquivos e a observação dos contatos não são copiados: preencha os deste cliente.</p>
@@ -29,8 +29,9 @@
 {% endif %}
 {% for nome, titulo, valores in secoes %}
 <h2>{{ titulo }}</h2>
+{% if rascunho %}<p><a class="botao secundario" href="{{ base }}/secoes/{{ nome }}" aria-label="Alterar: {{ titulo }}">Alterar</a></p>
+{% else %}{{ botao(base ~ "/rascunho", "Alterar", {"origem": "atual", "secao": nome}) }}{% endif %}
 {{ tabela(valores) }}
-{% if rascunho %}<p><a href="{{ base }}/secoes/{{ nome }}">Alterar {{ titulo|lower }}</a></p>{% endif %}
 {% endfor %}
 {% if historico %}
 <h2>Versões publicadas</h2>

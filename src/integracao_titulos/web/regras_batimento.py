@@ -186,7 +186,15 @@ def _rotas_rascunho(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # no
         return f"/cadastros/clientes/{cliente_id}/batimento"
 
     @rotas.post("/rascunho")
-    def iniciar(cliente_id: int, usuario: Administrador, origem: Annotated[str, Form()]) -> Response:
+    def iniciar(
+        cliente_id: int,
+        usuario: Administrador,
+        origem: Annotated[str, Form()],
+        secao: Annotated[str, Form()] = "",
+    ) -> Response:
+        """Com `secao`, abre direto a parte que a pessoa pediu para alterar."""
+        if secao:
+            _modelo(secao)
         with recursos.sessoes.begin() as sessao:
             obter(sessao, IntegracaoCliente, cliente_id)
             if origem == MODELO_VIC:
@@ -203,7 +211,7 @@ def _rotas_rascunho(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # no
             if origem != ATUAL:
                 conteudo |= {"saida": conteudo["saida"] | dict.fromkeys(PROPRIOS, "")}
             criar_rascunho(sessao, cliente_id, conteudo, usuario.login, nome)
-        return redirecionar(voltar(cliente_id))
+        return redirecionar(f"{voltar(cliente_id)}/secoes/{secao}" if secao else voltar(cliente_id))
 
     def tela_secao(
         request: Request,
