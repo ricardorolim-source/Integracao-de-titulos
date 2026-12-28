@@ -7,8 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import publicar_regras
 from integracao_titulos import cli, segredos
-from integracao_titulos.banco import gerar_ddl_sqlserver
+from integracao_titulos.banco import criar_motor, criar_sessoes, gerar_ddl_sqlserver
+from integracao_titulos.batimento.cadastro import RegrasPublicadas, regras_publicadas
+from integracao_titulos.batimento.parametros import regras_da_vic
 from integracao_titulos.configuracao import carregar_yaml
 from integracao_titulos.erros import ErroConexao, ErroConfiguracao, ErroOperacao
 from integracao_titulos.modelos import Base
@@ -126,12 +129,14 @@ def test_atualizacao_do_banco_cria_a_mesma_tabela_do_script_completo():
     assert "CHECK (Perfil IN ('CONSULTA', 'OPERADOR', 'ADMINISTRADOR'))" in completo
 
 
-@pytest.mark.parametrize("nome", ["004_acompanhar_execucoes.sql", "005_batimento.sql"])
+@pytest.mark.parametrize(
+    "nome", ["004_acompanhar_execucoes.sql", "005_batimento.sql", "006_regras_batimento.sql"]
+)
 def test_script_de_atualizacao_cria_a_mesma_tabela_do_script_completo(nome):
     completo = (RAIZ / "sql" / "001_criar_tabelas.sql").read_text("utf-8")
     atualizacao = (RAIZ / "sql" / nome).read_text("utf-8")
     comandos = atualizacao[atualizacao.index("CREATE TABLE") :].strip().split("\nGO")
-    assert len([c for c in comandos if c.strip()]) == 2
+    assert [c for c in comandos if c.strip()]
     assert all(c.strip() in completo for c in comandos)
 
 
@@ -194,5 +199,33 @@ def test_batimento_pela_linha_de_comando(executar_cli, monkeypatch, tmp_path):
     assert codigo == 1 and "INTEGRACAO_AUSENTE" in texto
     executar_cli("publicar", EXEMPLO)
     codigo, texto = executar_cli("batimento", "cliente-exemplo", "--data", "2026-12-23")
-    assert codigo == 1 and "ENTRADA_AUSENTE" in texto
-    assert (tmp_path / "input" / "cliente-exemplo" / "vic").is_dir()
+    assert codigo == 1 and "REGRAS_AUSENTES" in texto
+    with criar_sessoes(criar_motor(f"sqlite:///{tmp_path / 'cli.db'}")).begin() as sessao:
+        publicar_regras(sessao, 1)
+    codigo, texto = executar_cli("batimento", "cliente-exemplo", "--data", "2026-12-23")
+    assert codigo == 1 and "ENTRADA_AUSENTE" in texto and "versão 1" in texto
+    assert (tmp_path / "input" / "cliente-exemplo" / "2026-12-23" / "vic").is_dir()
+
+
+def test_quem_ja_fazia_batimento_ganha_as_regras_de_antes(executar_cli, tmp_path):
+    """Um banco anterior às regras: só o cliente que já tinha batimento recebe a versão 1."""
+    executar_cli("criar-banco")
+    executar_cli("publicar", EXEMPLO)
+    with sqlite3.connect(tmp_path / "cli.db") as banco:
+        banco.execute("DROP TABLE IntegracaoRegrasBatimento")
+        banco.execute(
+            "INSERT INTO IntegracaoClientes (Pessoas_ID, Codigo, Nome, Ativo, CriadoEm) "
+            "VALUES (2, 'b', 'B', 1, '2026-01-01')"
+        )
+        banco.execute(
+            "INSERT INTO IntegracaoBatimentos (IntegracaoCliente_ID, Dia, Status, ConfirmarData, "
+            "AutorizarInclusao, AutorizarDevolucao, Refazer, SolicitadoPor, CriadoEm) "
+            "VALUES (1, '2026-12-23', 'SUCESSO', 0, 0, 0, 0, 'x', '2026-12-23')"
+        )
+    banco.close()
+    assert executar_cli("criar-banco")[0] == 0  # também atualiza
+    assert "INTEGRACAO_AUSENTE" in executar_cli("executar", "inexistente")[1]
+    with criar_sessoes(criar_motor(f"sqlite:///{tmp_path / 'cli.db'}"))() as sessao:
+        assert regras_publicadas(sessao, 1) == RegrasPublicadas(1, regras_da_vic())
+        with pytest.raises(ErroOperacao, match="não tem regras"):
+            regras_publicadas(sessao, 2)

@@ -9,11 +9,15 @@ from datetime import date
 from pathlib import Path
 
 from ..erros import ErroOperacao
-from .tratamento import COLUNAS_MAX, COLUNAS_VIC_TRATADA, BaseMax, Inconsistencia, M, Titulo, V
+from .colunas import COLUNAS_MAX, COLUNAS_VIC_TRATADA, M, V
+from .parametros import RegrasBatimento
+from .tratamento import BaseMax, Inconsistencia, Titulo
 from .valores import (
+    FormatoData,
     data_br,
     documento_valido,
     ler_data,
+    ler_valor,
     pontuar,
     sem_acento,
     telefone,
@@ -21,8 +25,6 @@ from .valores import (
     valor_vic,
 )
 
-CNPJ_CREDOR = "12.086.678/0001-18"
-LIQUIDADO_NO_CLIENTE, DEVOLVIDO = "2", "98"
 TIPO_VAZIO = "NAN"
 COLUNAS_INCLUSAO = (
     "CPFCNPJ CLIENTE",
@@ -123,19 +125,18 @@ class Gravador:
         return quantidade
 
 
-def _exigir_valor(texto: str, chave: str) -> str:
-    valor = valor_vic(texto)
+def _exigir_valor(valor: str | None, chave: str) -> str:
     if valor is None:
-        raise ErroOperacao("VALOR_INVALIDO", f"Parcela {chave}: valor vazio ou inválido na base da VIC.")
+        raise ErroOperacao("VALOR_INVALIDO", f"Parcela {chave}: valor vazio ou inválido na base do cliente.")
     return valor
 
 
-def _data(texto: str) -> str:
-    lida = ler_data(texto)
+def _data(texto: str, formato: FormatoData = "dma") -> str:
+    lida = ler_data(texto, formato)
     return data_br(lida) if lida else texto.strip()
 
 
-def linha_inclusao(vic: list[str]) -> tuple[str, ...]:
+def linha_inclusao(vic: list[str], regras: RegrasBatimento) -> tuple[str, ...]:
     empreendimento = vic[V["EMPREENDIMENTO"]]
     return (
         pontuar(vic[V["CPFCNPJ_CLIENTE"]]),
@@ -144,34 +145,36 @@ def linha_inclusao(vic: list[str]) -> tuple[str, ...]:
         vic[V["CHAVE"]],
         vic[V["PARCELA"]].strip(),
         _data(vic[V["VENCIMENTO"]]),
-        _exigir_valor(vic[V["VALOR"]], vic[V["CHAVE"]]),
+        _exigir_valor(valor_vic(vic[V["VALOR"]]), vic[V["CHAVE"]]),
         empreendimento,
         empreendimento,
         empreendimento,
         tipo_parcela(vic[V["TIPO_PARCELA"]]),
-        CNPJ_CREDOR,
+        regras.saida.cnpj_credor,
     )
 
 
-def linha_baixa(vic: list[str]) -> tuple[str, ...]:
+def linha_baixa(vic: list[str], regras: RegrasBatimento) -> tuple[str, ...]:
+    # Estas colunas saem na base tratada como vieram: o formato é o do arquivo do cliente.
+    formato = regras.base.formato_valor
     # *VALOR fica zerado depois do pagamento: vale o VALOR ORIGINAL.
     return (
         vic[V["NOME_RAZAO_SOCIAL"]],
         pontuar(vic[V["CPFCNPJ_CLIENTE"]]),
-        CNPJ_CREDOR,
+        regras.saida.cnpj_credor,
         vic[V["CHAVE"]],
-        _exigir_valor(vic[V["VALOR ORIGINAL"]], vic[V["CHAVE"]]),
+        _exigir_valor(ler_valor(vic[V["VALOR ORIGINAL"]], formato), vic[V["CHAVE"]]),
         _data(vic[V["VENCIMENTO"]]),
-        LIQUIDADO_NO_CLIENTE,
-        _data(vic[V["DT_BAIXA"]]),
-        _exigir_valor(vic[V["RECEBIDO"]], vic[V["CHAVE"]]),
+        regras.saida.status_baixa,
+        _data(vic[V["DT_BAIXA"]], regras.base.formato_data),
+        _exigir_valor(ler_valor(vic[V["RECEBIDO"]], formato), vic[V["CHAVE"]]),
     )
 
 
-def linha_devolucao(titulo: Titulo, dia: date) -> tuple[str, ...]:
+def linha_devolucao(titulo: Titulo, dia: date, regras: RegrasBatimento) -> tuple[str, ...]:
     tipo = tipo_parcela(titulo.linha[M["TIPO_PARCELA"]])
     return (
-        CNPJ_CREDOR,
+        regras.saida.cnpj_credor,
         titulo.linha[M["CPFCNPJ_CLIENTE"]],
         titulo.linha[M["NOME_RAZAO_SOCIAL"]],
         titulo.linha[M["PARCELA"]],
@@ -179,15 +182,15 @@ def linha_devolucao(titulo: Titulo, dia: date) -> tuple[str, ...]:
         titulo.linha[M["VALOR"]],
         TIPO_VAZIO if tipo in ("", "NULL") else tipo,
         data_br(dia),
-        DEVOLVIDO,
+        regras.saida.status_devolucao,
     )
 
 
 def linhas_contatos(
-    linhas_por_cliente: Mapping[str, list[list[str]]], dia: date
+    linhas_por_cliente: Mapping[str, list[list[str]]], dia: date, regras: RegrasBatimento
 ) -> Iterator[tuple[str, ...]]:
     """Uma linha para cada telefone e uma para cada e-mail diferente do cliente (passo 22)."""
-    observacao = f"Base Vic - {data_br(dia)}"
+    observacao = f"{regras.saida.observacao_contatos} - {data_br(dia)}"
     for cpf, linhas in linhas_por_cliente.items():
         if not documento_valido(cpf):
             continue
@@ -206,7 +209,7 @@ COLUNAS_TELEFONE = ("TEL. RESIDENCIAL", "TEL. COMERCIAL", "TEL. CELULAR")
 def linhas_vic_inconsistentes(
     inconsistencias: Iterable[Inconsistencia], primeiras: Mapping[str, list[str]]
 ) -> Iterator[list[str]]:
-    """A repetida sai junto da primeira, para a VIC comparar as duas."""
+    """A repetida sai junto da primeira, para o cliente comparar as duas."""
     mostradas: set[str] = set()
     for item in inconsistencias:
         chave = item.linha[V["CHAVE"]]

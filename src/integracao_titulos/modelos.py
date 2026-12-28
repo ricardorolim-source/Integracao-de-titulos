@@ -441,6 +441,26 @@ class IntegracaoBatimento(Base):
         return self.status in (StatusExecucao.AGUARDANDO, StatusExecucao.EXECUTANDO)
 
 
+class IntegracaoRegrasBatimento(Base):
+    """Regras do batimento de um cliente. A versão 0 é o rascunho; as outras não mudam mais."""
+
+    __tablename__ = "IntegracaoRegrasBatimento"
+    __table_args__ = (
+        UniqueConstraint("IntegracaoCliente_ID", "Versao", name="UQ_IntegracaoRegrasBatimento_Versao"),
+    )
+
+    id: Mapped[int] = mapped_column("IntegracaoRegrasBatimento_ID", Integer, primary_key=True)
+    integracao_id: Mapped[int] = mapped_column(
+        "IntegracaoCliente_ID", ForeignKey("IntegracaoClientes.IntegracaoCliente_ID")
+    )
+    versao: Mapped[int] = mapped_column("Versao", Integer)
+    conteudo_json: Mapped[str] = mapped_column("ConteudoJson", UnicodeText)
+    # Aumenta a cada gravação: impede que duas pessoas sobrescrevam o trabalho uma da outra.
+    revisao: Mapped[int] = mapped_column("Revisao", Integer, default=1)
+    atualizado_em: Mapped[datetime] = mapped_column("AtualizadoEm", DataHora, default=agora)
+    atualizado_por: Mapped[str] = mapped_column("AtualizadoPor", Unicode(100))
+
+
 class IntegracaoHistorico(Base):
     __tablename__ = "IntegracaoHistorico"
 

@@ -5,9 +5,12 @@ import unicodedata
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
+from typing import Literal
 
 from ..motor.regras import FalhaRegra, Telefone, cnpj_valido, cpf_valido
 
+FormatoData = Literal["dma", "mda", "amd"]  # a ordem de dia, mês e ano
+FormatoValor = Literal["virgula", "ponto"]  # o que separa os centavos
 CENTAVO = Decimal("0.01")
 _TELEFONE = Telefone(tipo="telefone")
 
@@ -33,13 +36,17 @@ def tipo_parcela(texto: str) -> str:
 
 
 @lru_cache(maxsize=50_000)
-def ler_data(texto: str) -> date | None:
-    """Aceita dd/mm/aaaa e aaaa-mm-dd; None se não for uma data."""
+def ler_data(texto: str, formato: FormatoData = "dma") -> date | None:
+    """Aceita aaaa-mm-dd e o formato pedido: dd/mm/aaaa, mm/dd/aaaa ou aaaammdd. None se não for uma data."""
     texto = texto.strip()
-    if achada := re.fullmatch(r"([0-9]{2})/([0-9]{2})/([0-9]{4})", texto):
+    if formato != "amd" and (achada := re.fullmatch(r"([0-9]{2})/([0-9]{2})/([0-9]{4})", texto)):
         dia, mes, ano = achada.groups()
-    elif achada := re.fullmatch(r"([0-9]{4})-([0-9]{2})-([0-9]{2})", texto):
-        ano, mes, dia = achada.groups()
+        if formato == "mda":
+            dia, mes = mes, dia
+    elif achada := re.fullmatch(r"([0-9]{4})(-?)([0-9]{2})\2([0-9]{2})", texto):
+        ano, hifen, mes, dia = achada.groups()
+        if not hifen and formato != "amd":
+            return None
     else:
         return None
     try:
@@ -64,8 +71,15 @@ def valor_vic(texto: str) -> str | None:
 @lru_cache(maxsize=200_000)
 def valor_max(texto: str) -> str | None:
     """O MAX usa ponto nos centavos: `1005.18` vira `1005,18`."""
-    limpo = texto.strip()
-    return _duas_casas(limpo) if re.fullmatch(r"-?[0-9]+(\.[0-9]+)?", limpo) else None
+    limpo = re.sub(r"R\$|\s", "", texto)
+    if not re.fullmatch(r"-?([0-9]{1,3}(,[0-9]{3})+|[0-9]+)(\.[0-9]+)?", limpo):
+        return None
+    return _duas_casas(limpo.replace(",", ""))
+
+
+def ler_valor(texto: str, formato: FormatoValor) -> str | None:
+    """O valor com vírgula e duas casas, seja qual for o formato do arquivo."""
+    return valor_vic(texto) if formato == "virgula" else valor_max(texto)
 
 
 def _duas_casas(numero: str) -> str:

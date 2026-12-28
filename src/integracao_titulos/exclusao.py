@@ -29,6 +29,7 @@ from .modelos import (
     IntegracaoRascunho,
     IntegracaoRegistroErro,
     IntegracaoRegra,
+    IntegracaoRegrasBatimento,
     IntegracaoSaida,
     StatusExecucao,
     agora,
@@ -221,6 +222,7 @@ def _apagar_cadastro(sessao: Session, cliente_id: int) -> None:
         IntegracaoDestino,
         IntegracaoOrigem,
         IntegracaoBatimento,
+        IntegracaoRegrasBatimento,
         IntegracaoHistorico,
     ):
         _apagar(sessao, tabela, tabela.integracao_id == cliente_id)

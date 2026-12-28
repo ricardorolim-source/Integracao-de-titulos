@@ -37,6 +37,9 @@
 <h2>CSV de saída</h2>
 <p>{{ "Contrato homologado." if contrato.homologado else "Contrato ainda não homologado com o importador." }} <a href="/cadastros/clientes/{{ cliente.id }}/destino">Alterar contrato</a></p>
 
+<h2>Batimento</h2>
+<p><a href="/cadastros/clientes/{{ cliente.id }}/batimento">Regras do batimento</a>: arquivos de entrada, prazos, etapas e nomes de saída deste cliente.</p>
+
 <h2>Layouts</h2>
 {% if cliente.rascunhos %}
 <div class="rolagem"><table>

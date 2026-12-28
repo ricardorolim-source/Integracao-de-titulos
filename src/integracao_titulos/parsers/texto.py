@@ -85,7 +85,7 @@ class LinhasJuntadas:
     def __init__(self, fluxo: io.StringIO, delimitador: str, separadores: int) -> None:
         self._fluxo = fluxo
         self._delimitador = delimitador
-        self._separadores = separadores
+        self.separadores = separadores
         self.lidas = 0
         self.juntadas = 0
 
@@ -94,11 +94,11 @@ class LinhasJuntadas:
         encontrados = 0
         for linha in self._fluxo:
             self.lidas += 1
-            if self._separadores:
+            if self.separadores:
                 encontrados += linha.count(self._delimitador)
                 so_lf = linha.endswith("\n") and not linha.endswith("\r\n")
                 em_branco = not pedacos and not linha.strip()
-                if so_lf and encontrados < self._separadores and not em_branco:
+                if so_lf and encontrados < self.separadores and not em_branco:
                     pedacos.append(linha[:-1] + " ")
                     continue
                 encontrados = 0

@@ -9,6 +9,8 @@ from integracao_titulos import usuarios
 from integracao_titulos.ambiente import Ambiente
 from integracao_titulos.armazenamento import Armazenamento
 from integracao_titulos.banco import criar_motor, criar_sessoes
+from integracao_titulos.batimento.cadastro import buscar_versao, criar_rascunho, publicar_rascunho
+from integracao_titulos.batimento.parametros import regras_da_vic
 from integracao_titulos.cadastro import publicar
 from integracao_titulos.captura import Recursos
 from integracao_titulos.configuracao import Integracao, Layout
@@ -132,3 +134,9 @@ def gravar(pasta: Path, nome: str, *linhas: str, codificacao: str = "utf-8") -> 
     caminho = pasta / nome
     caminho.write_bytes("\r\n".join(linhas).encode(codificacao))
     return caminho
+
+
+def publicar_regras(sessao, cliente_id, regras=None):
+    criar_rascunho(sessao, cliente_id, (regras or regras_da_vic()).model_dump(mode="json"), "teste", "teste")
+    rascunho = buscar_versao(sessao, cliente_id, 0)
+    publicar_rascunho(sessao, rascunho, rascunho.revisao, "teste")

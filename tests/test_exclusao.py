@@ -9,7 +9,16 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 
-from conftest import CABECALHO, LINHA_A, LINHA_B, LINHA_INVALIDA, dados_integracao, dados_layout, gravar
+from conftest import (
+    CABECALHO,
+    LINHA_A,
+    LINHA_B,
+    LINHA_INVALIDA,
+    dados_integracao,
+    dados_layout,
+    gravar,
+    publicar_regras,
+)
 from integracao_titulos import exclusao
 from integracao_titulos.batimento.fila import enfileirar_batimento
 from integracao_titulos.batimento.rotina import Opcoes
@@ -64,6 +73,7 @@ def dois(recursos, publicar_config, tmp_path):
         ids.append(publicar_config(config))
         coletar(recursos, ids[-1])
         with recursos.sessoes.begin() as sessao:
+            publicar_regras(sessao, ids[-1])
             cliente = sessao.get_one(IntegracaoCliente, ids[-1])
             criar_rascunho_novo(sessao, cliente, "novo", "delimitado", "teste")
             enfileirar_batimento(sessao, codigo, date(2026, 12, 23), Opcoes(), "teste")
@@ -71,7 +81,7 @@ def dois(recursos, publicar_config, tmp_path):
         ambiente = recursos.ambiente.do_cliente(codigo)
         (ambiente.batimento_saida / "2026-12-23").mkdir(parents=True)
         (ambiente.batimento_saida / "2026-12-23" / "baixa.csv").write_text("x")
-        (ambiente.batimento_entrada / "vic" / "base.csv").write_text("x")
+        (ambiente.batimento_entrada / "2026-12-23" / "vic" / "base.csv").write_text("x")
     gravar(tmp_path / "alvo", "copia.csv", CABECALHO, LINHA_A, LINHA_INVALIDA)
     coletar(recursos, ids[0])
     with recursos.sessoes.begin() as sessao:
@@ -129,7 +139,11 @@ def test_leva_a_saida_do_batimento_e_deixa_a_entrada(recursos, dois):
     excluir_cliente(recursos, dois[0], "ana", 0)
     ambiente = recursos.ambiente
     assert [p.name for p in ambiente.batimento_saida.iterdir()] == ["outro"]
-    assert [p.name for p in (ambiente.batimento_entrada / "alvo").rglob("*")] == ["vic", "base.csv"]
+    assert [p.name for p in (ambiente.batimento_entrada / "alvo").rglob("*")] == [
+        "2026-12-23",
+        "vic",
+        "base.csv",
+    ]
 
 
 def test_batimento_em_andamento_impede(recursos, dois):

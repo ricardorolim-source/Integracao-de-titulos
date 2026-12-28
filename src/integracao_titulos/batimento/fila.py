@@ -15,6 +15,7 @@ from ..cadastro import registrar_historico
 from ..captura import Recursos
 from ..erros import ErroOperacao, ExecucaoEncerrada
 from ..modelos import IntegracaoBatimento, IntegracaoCliente, StatusExecucao, agora
+from .cadastro import regras_publicadas
 from .rotina import Opcoes, Resumo, executar_batimento
 
 log = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ def enfileirar_batimento(
     cliente_id = sessao.scalar(select(IntegracaoCliente.id).where(IntegracaoCliente.codigo == codigo))
     if cliente_id is None:
         raise ErroOperacao("INTEGRACAO_AUSENTE", "Escolha um cliente da lista.")
+    regras_publicadas(sessao, cliente_id)
     ativos = select(IntegracaoBatimento.id).where(
         IntegracaoBatimento.integracao_id == cliente_id, IntegracaoBatimento.status.in_(ATIVOS)
     )
@@ -124,7 +126,12 @@ def _executar(recursos: Recursos, pedido: IntegracaoBatimento) -> None:
     resumo: Resumo | None = None
     try:
         with _manter_vivo(recursos.sessoes, pedido.id):
-            resumo = executar_batimento(ambiente, pedido.dia, opcoes, avisar)
+            # Valem as publicadas no momento em que o batimento começa, até o fim dele.
+            with recursos.sessoes() as sessao:
+                publicadas = regras_publicadas(sessao, pedido.integracao_id)
+            resumo = executar_batimento(
+                ambiente, pedido.dia, publicadas.regras, opcoes, avisar, publicadas.versao
+            )
         status = StatusExecucao.SUCESSO_COM_REJEICOES if resumo.avisos else StatusExecucao.SUCESSO
         mensagem = None
     except ErroOperacao as erro:

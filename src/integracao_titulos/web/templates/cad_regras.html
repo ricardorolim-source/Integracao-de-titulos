@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "formulario.html" import problemas, botao %}
+{% from "regras.html" import tabela %}
+{% block titulo %}Regras do batimento{% endblock %}
+{% block conteudo %}
+{% set base = "/cadastros/clientes/%d/batimento"|format(cliente.id) %}
+<p><a href="/cadastros/clientes/{{ cliente.id }}">Voltar ao cliente</a></p>
+<h1>Regras do batimento: {{ cliente.codigo }} {% if rascunho %}<span class="situacao">Rascunho</span>{% elif historico %}<span class="situacao s-sucesso">Versão {{ historico[0][0].versao }}</span>{% endif %}</h1>
+{% if rascunho %}
+<p>Alterado por {{ rascunho.atualizado_por }} em {{ rascunho.atualizado_em|data }}. {% if historico %}Os batimentos seguem com a versão {{ historico[0][0].versao }} até você publicar.{% else %}O cliente só pode fazer batimento depois que você publicar.{% endif %}</p>
+{{ problemas(problemas_regras, "Corrija antes de publicar:") }}
+{% if historico %}<h2>O que muda</h2>
+{% if mudancas %}<ul>{% for m in mudancas %}<li>{{ m }}</li>{% endfor %}</ul>{% else %}<p>Nada, por enquanto.</p>{% endif %}{% endif %}
+{% if conferidos %}<h2>Conferência com os últimos arquivos recebidos</h2>
+<div class="rolagem"><table><thead><tr><th>Pasta</th><th>Situação</th><th>Resultado</th></tr></thead><tbody>
+{% for pasta, certo, texto in conferidos %}<tr><td>{{ pasta }}</td><td><span class="situacao {{ "s-sucesso" if certo else "s-sucesso_com_rejeicoes" }}">{{ "Certo" if certo else "Confira" }}</span></td><td>{{ texto }}</td></tr>
+{% endfor %}</tbody></table></div>{% endif %}
+<p class="linha">{% if not problemas_regras and (mudancas or not historico) %}{{ botao(base ~ "/publicar", "Publicar", {"revisao": rascunho.revisao}, "") }}{% endif %} {{ botao(base ~ "/descartar", "Descartar rascunho", {"revisao": rascunho.revisao}) }}</p>
+{% elif historico %}
+<p>Publicada por {{ historico[0][0].atualizado_por }} em {{ historico[0][0].atualizado_em|data }}.</p>
+{{ botao(base ~ "/rascunho", "Alterar as regras", {"origem": "atual"}, "") }}
+{% else %}
+<p>Este cliente ainda não tem regras, então não pode fazer batimento. Comece por uma cópia e ajuste o que for diferente. O CNPJ do credor, o nome nos arquivos e a observação dos contatos não são copiados: preencha os deste cliente.</p>
+<form method="post" action="{{ base }}/rascunho" class="cartao">
+<div class="entrada"><label for="c-origem">Copiar de</label>
+<select id="c-origem" name="origem"><option value="vic">Modelo da VIC</option>{% for o in outros %}<option value="{{ o.id }}">{{ o.codigo }}</option>{% endfor %}</select></div>
+<button>Começar</button>
+</form>
+{% endif %}
+{% for nome, titulo, valores in secoes %}
+<h2>{{ titulo }}</h2>
+{{ tabela(valores) }}
+{% if rascunho %}<p><a href="{{ base }}/secoes/{{ nome }}">Alterar {{ titulo|lower }}</a></p>{% endif %}
+{% endfor %}
+{% if historico %}
+<h2>Versões publicadas</h2>
+<div class="rolagem"><table>
+<thead><tr><th>Versão</th><th>Publicada em</th><th>Por</th><th>O que mudou</th></tr></thead>
+<tbody>{% for v, mudou in historico %}<tr><td><a href="{{ base }}/versoes/{{ v.versao }}">{{ v.versao }}</a></td><td>{{ v.atualizado_em|data }}</td><td>{{ v.atualizado_por }}</td><td>{% if mudou is none %}Primeira versão{% else %}{% for m in mudou %}{{ m }}{% if not loop.last %}<br>{% endif %}{% endfor %}{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>
+{% endif %}
+{% endblock %}

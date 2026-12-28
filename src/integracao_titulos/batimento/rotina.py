@@ -7,7 +7,7 @@ import shutil
 import uuid
 from collections.abc import Callable, Iterable
 from contextlib import suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
 
@@ -15,8 +15,10 @@ from ..ambiente import Ambiente
 from ..configuracao import ListaExclusao
 from ..erros import ErroOperacao
 from ..listas import RegrasLidas, ler_regras
+from .colunas import COLUNAS_BASE, COLUNAS_MAX, COLUNAS_VIC_TRATADA, V
 from .entradas import Entrada, exigir, ler_documentos, ler_linhas, localizar, resumo_sha256
-from .regras import PADRAO, SEM_BAIXA, Decisao, Listas, decidir
+from .parametros import RegrasBatimento
+from .regras import Decisao, Listas, decidir
 from .saidas import (
     COLUNAS_BAIXA,
     COLUNAS_CONTATOS,
@@ -34,13 +36,9 @@ from .saidas import (
     linhas_vic_inconsistentes,
 )
 from .tratamento import (
-    COLUNAS_MAX,
-    COLUNAS_VIC,
-    COLUNAS_VIC_TRATADA,
     BaseMax,
     BaseVic,
     Titulo,
-    V,
     reler,
     tratar_max,
     tratar_vic,
@@ -48,18 +46,23 @@ from .tratamento import (
 from .valores import ler_data
 
 log = logging.getLogger(__name__)
-PASTAS_ENTRADA = ("vic", "max", "judicial", "acordos", "blacklist")
 NOME_RESUMO = "resumo.json"
 PREFIXO_PARCIAL = ".parcial_"
 HORAS_ATE_LIMPAR = 24
-LIMITE_SEM_AUTORIZACAO = 0.05
-VARIACAO_NORMAL_DA_BASE = 0.01
+DIAS_DA_BLACKLIST = 7  # ela é semanal
+ETAPAS = {
+    "inclusao": "inclusão",
+    "contatos": "contatos",
+    "baixa": "baixa",
+    "devolucao": "devolução",
+    "usar_blacklist": "blacklist",
+}
 EXTRA, JUDICIAL = "1_extra", "2_jud"
 
 
 @dataclass(frozen=True)
 class Opcoes:
-    confirmar_data: bool = False  # aceita a base da VIC sem data no nome e gravada em outro dia
+    confirmar_data: bool = False  # aceita a base do cliente sem data no nome e gravada em outro dia
     autorizar_inclusao: bool = False  # grava a inclusão mesmo com uma quantidade fora do normal
     autorizar_devolucao: bool = False  # o mesmo para a devolução
     refazer: bool = False  # guarda a pasta do dia com outro nome e gera de novo
@@ -74,18 +77,31 @@ class Resumo:
     numeros: dict[str, int]
     avisos: list[str]
     arquivos: list[Arquivo] = field(default_factory=list)
+    versao_regras: int | None = None
+    desligadas: list[str] = field(default_factory=list)  # etapas que o cliente não usa
 
     def em_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, indent=2)
 
 
-def criar_pastas_entrada(ambiente: Ambiente) -> None:
-    for nome in PASTAS_ENTRADA:
-        (ambiente.batimento_entrada / nome).mkdir(parents=True, exist_ok=True)
+def pasta_do_dia(ambiente: Ambiente, dia: date) -> Path:
+    return ambiente.batimento_entrada / dia.isoformat()
+
+
+def criar_pastas_entrada(ambiente: Ambiente, dia: date, regras: RegrasBatimento) -> Path:
+    raiz = pasta_do_dia(ambiente, dia)
+    for nome in regras.pastas_entrada:
+        (raiz / nome).mkdir(parents=True, exist_ok=True)
+    return raiz
 
 
 def executar_batimento(
-    ambiente: Ambiente, dia: date, opcoes: Opcoes = Opcoes(), avisar: Callable[[str], None] = log.info
+    ambiente: Ambiente,
+    dia: date,
+    regras: RegrasBatimento,
+    opcoes: Opcoes = Opcoes(),
+    avisar: Callable[[str], None] = log.info,
+    versao_regras: int | None = None,
 ) -> Resumo:
     """`ambiente` precisa ser o do cliente (`Ambiente.do_cliente`)."""
     if dia > date.today():
@@ -99,10 +115,10 @@ def executar_batimento(
         )
     parcial = saida / f"{PREFIXO_PARCIAL}{uuid.uuid4().hex}"
     try:
-        criar_pastas_entrada(ambiente)
+        criar_pastas_entrada(ambiente, dia, regras)
         parcial.mkdir(parents=True)
         _limpar_interrompidos(saida, parcial)
-        resumo = _gerar(ambiente, dia, opcoes, parcial, avisar)
+        resumo = replace(_gerar(ambiente, dia, regras, opcoes, parcial, avisar), versao_regras=versao_regras)
         (parcial / NOME_RESUMO).write_text(resumo.em_json(), encoding="utf-8")
         _publicar(parcial, destino, opcoes.refazer)
     except OSError as erro:
@@ -206,28 +222,38 @@ def _desfazer(movidos: list[Path], destino: Path) -> None:
 
 
 def _gerar(
-    ambiente: Ambiente, dia: date, opcoes: Opcoes, pasta: Path, avisar: Callable[[str], None]
+    ambiente: Ambiente,
+    dia: date,
+    regras: RegrasBatimento,
+    opcoes: Opcoes,
+    pasta: Path,
+    avisar: Callable[[str], None],
 ) -> Resumo:
+    nome_base, documento = regras.base.pasta_base, regras.listas.colunas_documento
     avisar("Conferindo os arquivos de entrada.")
-    achadas = _localizar_entradas(ambiente, dia, opcoes)
-    blacklist = _ler_blacklist(ambiente)
-    acordos = ler_documentos(achadas["acordos"]) if "acordos" in achadas else None
+    achadas = _localizar_entradas(ambiente, dia, opcoes, regras)
+    blacklist, dias_da_blacklist = (
+        _ler_blacklist(ambiente, dia, regras) if regras.etapas.usar_blacklist else (None, 0)
+    )
+    acordos = ler_documentos(achadas["acordos"], documento) if "acordos" in achadas else None
     listas = Listas(
-        padrao=blacklist.documentos[PADRAO],
-        sem_baixa=blacklist.documentos[SEM_BAIXA],
-        judiciais=ler_documentos(achadas["judicial"]),
+        padrao=blacklist.documentos[regras.listas.regra_padrao] if blacklist else frozenset(),
+        sem_baixa=blacklist.documentos[regras.listas.regra_sem_baixa] if blacklist else frozenset(),
+        judiciais=ler_documentos(achadas["judicial"], documento) if "judicial" in achadas else frozenset(),
         acordos=acordos or None,  # vazia é relatório que falhou: liberaria a devolução de quem está pagando
     )
-    if not listas.judiciais:
+    if "judicial" in achadas and not listas.judiciais:
         raise ErroOperacao(
             "JUDICIAL_VAZIA", "A lista de clientes judiciais está vazia: todos virariam extra."
         )
 
     gravador = Gravador(pasta, dia)
     avisar("Tratando os títulos do MAX.")
-    linhas_max = ler_linhas(achadas["max"], COLUNAS_MAX)
+    linhas_max = ler_linhas(
+        achadas["max"], regras.max, {c: regras.max.colunas_max.get(c, "") for c in COLUNAS_MAX}
+    )
     next(linhas_max)
-    base_max = tratar_max(linhas_max)
+    base_max = tratar_max(linhas_max, regras)
     gravador.gravar("max_tratada", "max_tratada", COLUNAS_MAX, (t.linha for t in base_max.titulos), True)
     gravador.gravar(
         "inconsistencias",
@@ -236,78 +262,149 @@ def _gerar(
         linhas_max_inconsistentes(base_max, dia),
     )
 
-    avisar("Tratando a base da VIC. É a etapa mais demorada.")
+    avisar("Tratando a base do cliente. É a etapa mais demorada.")
     base_vic = BaseVic()
-    linhas_vic = ler_linhas(achadas["vic"], COLUNAS_VIC)
+    linhas_vic = ler_linhas(
+        achadas[nome_base], regras.base, {c: regras.base.colunas_base.get(c, "") for c in COLUNAS_BASE}
+    )
     next(linhas_vic)
     gravador.gravar(
-        "vic_tratada",
-        "vic_tratada",
+        f"{nome_base}_tratada",
+        f"{nome_base}_tratada",
         COLUNAS_VIC_TRATADA,
-        tratar_vic(linhas_vic, listas.sem_baixa, dia, base_vic),
+        tratar_vic(linhas_vic, listas.sem_baixa, dia, base_vic, regras),
     )
 
-    avisar("Comparando a base da VIC com o MAX.")
-    decisao = decidir(base_vic.abertas, base_vic.pagas, base_max, listas, dia)
-    variacao = _comparar_com_o_anterior(ambiente.batimento_saida, dia, base_vic.lidas)
-    avisos, retidos = _conferir(decisao, base_max, listas, opcoes, variacao)
+    avisar("Comparando a base do cliente com o MAX.")
+    decisao = decidir(base_vic.abertas, base_vic.pagas, base_max, listas, dia, regras)
+    variacao = _comparar_com_o_anterior(
+        ambiente.batimento_saida, dia, base_vic.lidas, regras.limites.variacao_da_base
+    )
+    avisos, retidos = _conferir(decisao, base_max, listas, opcoes, variacao, regras)
     avisar("Gravando os arquivos de importação.")
     contatos, sem_data = _gravar_da_base(
-        gravador, base_vic, decisao, listas, dia, incluir="inclusao" not in retidos
+        gravador, base_vic, decisao, listas, dia, regras, incluir="inclusao" not in retidos
     )
-    _gravar_devolucoes(gravador, decisao, listas, dia, devolver="devolucao" not in retidos)
+    _gravar_devolucoes(gravador, decisao, listas, dia, regras, devolver="devolucao" not in retidos)
 
     numeros = _numeros(base_vic, base_max, decisao, listas) | {"contatos": contatos}
-    if blacklist.duvidosas:
+    desligados = [n for n in ("inclusao", "baixa", "devolucao") if not getattr(regras.etapas, n)]
+    numeros |= dict.fromkeys(desligados, 0)
+    if "devolucao" in desligados:
+        numeros["devolucao_com_erro"] = 0
+    if dias_da_blacklist > DIAS_DA_BLACKLIST:
+        avisos.append(
+            f"A blacklist usada foi recebida há {dias_da_blacklist} dias. Confira se não falta uma mais nova."
+        )
+    if blacklist and blacklist.duvidosas:
         avisos.append(
             "Blacklist: CPF/CNPJ com dígito verificador errado nas linhas "
             f"{', '.join(map(str, blacklist.duvidosas))}. Corrija, ou o cliente certo pode ser cobrado."
         )
     if sem_data:
         avisos.append(
-            f"{sem_data} baixa(s) sem data de pagamento válida ficaram fora do arquivo. Pergunte à VIC."
+            f"{sem_data} baixa(s) sem data de pagamento válida ficaram fora do arquivo. Pergunte ao cliente."
         )
     if opcoes.confirmar_data:
-        gravada = achadas["vic"].data_do_arquivo
-        avisos.append(f"A data da base da VIC foi confirmada por quem pediu (gravada em {gravada:%d/%m/%Y}).")
-    entradas = {
-        nome: {"arquivo": e.nome, "sha256": resumo_sha256(e.caminho)} for nome, e in achadas.items()
-    } | {"blacklist": {"arquivo": blacklist.arquivo, "sha256": blacklist.sha256}}
-    return Resumo(dia.isoformat(), entradas, numeros, avisos, gravador.arquivos)
-
-
-def _localizar_entradas(ambiente: Ambiente, dia: date, opcoes: Opcoes) -> dict[str, Entrada]:
-    raiz, limite = ambiente.batimento_entrada, ambiente.max_arquivo_bytes
-    achadas = {
-        # A confirmação vale só para a base da VIC, a única que chega sem data no nome.
-        nome: exigir(
-            localizar(raiz / nome, dia, limite, opcoes.confirmar_data and nome == "vic"), raiz / nome
+        gravada = achadas[nome_base].data_do_arquivo
+        avisos.append(
+            f"A data da base do cliente foi confirmada por quem pediu (gravada em {gravada:%d/%m/%Y})."
         )
-        for nome in ("vic", "max", "judicial")
+    entradas = {nome: {"arquivo": e.nome, "sha256": resumo_sha256(e.caminho)} for nome, e in achadas.items()}
+    if blacklist:
+        entradas |= {"blacklist": {"arquivo": blacklist.arquivo, "sha256": blacklist.sha256}}
+    desligadas = [rotulo for etapa, rotulo in ETAPAS.items() if not getattr(regras.etapas, etapa)]
+    return Resumo(dia.isoformat(), entradas, numeros, avisos, gravador.arquivos, desligadas=desligadas)
+
+
+def _localizar_entradas(
+    ambiente: Ambiente, dia: date, opcoes: Opcoes, regras: RegrasBatimento
+) -> dict[str, Entrada]:
+    raiz, limite = pasta_do_dia(ambiente, dia), ambiente.max_arquivo_bytes
+    base = regras.base.pasta_base
+    obrigatorias = [p for p in regras.pastas_entrada if p not in ("acordos", "blacklist")]
+    achadas = {
+        # A confirmação vale só para a base do cliente, a única que pode chegar sem data no nome.
+        nome: exigir(localizar(raiz / nome, dia, limite, opcoes.confirmar_data and nome == base), raiz / nome)
+        for nome in obrigatorias
     }
-    acordos = localizar(raiz / "acordos", dia, limite)
+    acordos = localizar(raiz / "acordos", dia, limite) if regras.usa_acordos else None
     return achadas | ({"acordos": acordos} if acordos else {})
 
 
-def _ler_blacklist(ambiente: Ambiente) -> RegrasLidas:
+def _ler_blacklist(ambiente: Ambiente, dia: date, regras: RegrasBatimento) -> tuple[RegrasLidas, int]:
+    """A planilha é semanal: sem uma nova na pasta do dia, vale a do dia anterior mais próximo que tiver.
+
+    Devolve também há quantos dias ela foi recebida.
+    """
+    listas = regras.listas
+    do_dia = pasta_do_dia(ambiente, dia) / "blacklist"
     lista = ListaExclusao(
-        coluna_documento="CPFCNPJ_CLIENTE",
-        pasta_lista=str((ambiente.batimento_entrada / "blacklist").resolve()),
-        nome_lista="Blacklist_VIC*.xlsx",
-        aba_lista="BLACKLIST",
-        coluna_lista="CPF/CNPJ",
-        coluna_regra="REGRA",
-        valor_regra=SEM_BAIXA,
+        coluna_documento=listas.colunas_documento[0],
+        pasta_lista=str(do_dia.resolve()),
+        nome_lista=listas.planilha_blacklist,
+        aba_lista=listas.aba_blacklist,
+        coluna_lista=listas.coluna_blacklist,
+        coluna_regra=listas.coluna_regra_blacklist,
+        valor_regra=listas.regra_sem_baixa,
     )
-    return ler_regras(lista, (PADRAO, SEM_BAIXA), ambiente)
+    for anterior, raiz in dias_com_entrada(ambiente, dia):
+        pasta = raiz / "blacklist"
+        nomes = [p.name for p in pasta.iterdir() if not p.name.startswith("~$")] if pasta.is_dir() else []
+        if not nomes:
+            continue
+        if not any(map(lista.aceita_nome, nomes)):
+            # Seguir para uma mais antiga cobraria quem acabou de entrar na blacklist.
+            raise ErroOperacao(
+                "LISTA_AUSENTE",
+                f"Há arquivo em {pasta.resolve()}, mas nenhum com o nome '{listas.planilha_blacklist}'. "
+                "Corrija o nome ou retire o arquivo.",
+            )
+        lida = ler_regras(
+            lista.model_copy(update={"pasta_lista": str(pasta.resolve())}),
+            (listas.regra_padrao, listas.regra_sem_baixa),
+            ambiente,
+        )
+        if anterior == dia:
+            return lida, 0
+        return replace(lida, arquivo=f"{lida.arquivo} (da pasta {anterior.isoformat()})"), (
+            dia - anterior
+        ).days
+    raise ErroOperacao(
+        "LISTA_AUSENTE",
+        f"Falta a planilha '{listas.planilha_blacklist}'. Coloque-a em {do_dia.resolve()}.",
+    )
+
+
+def dias_com_entrada(ambiente: Ambiente, ate: date) -> list[tuple[date, Path]]:
+    """As pastas de dias, da mais nova para a mais antiga, sem passar de `ate`."""
+    if not ambiente.batimento_entrada.is_dir():
+        return []
+    dias = []
+    for pasta in ambiente.batimento_entrada.iterdir():
+        with suppress(ValueError):
+            dia = date.fromisoformat(pasta.name)
+            if dia <= ate and dia.isoformat() == pasta.name:
+                dias.append((dia, pasta))
+    return sorted(dias, reverse=True)
+
+
+def _porcento(numero: float) -> str:
+    return f"{numero:g}%".replace(".", ",")
 
 
 def _conferir(
-    decisao: Decisao, base: BaseMax, listas: Listas, opcoes: Opcoes, variacao: str
+    decisao: Decisao,
+    base: BaseMax,
+    listas: Listas,
+    opcoes: Opcoes,
+    variacao: str,
+    regras: RegrasBatimento,
 ) -> tuple[list[str], frozenset[str]]:
     """Avisos e arquivos retidos (passos 21 e 23)."""
-    avisos, retidos = [], set()
-    if listas.acordos is None:
+    avisos, etapas, limite = [], regras.etapas, regras.limites.limite_sem_autorizacao
+    retidos = {nome for nome in ("inclusao", "devolucao") if not getattr(etapas, nome)}
+    if regras.usa_acordos and listas.acordos is None:
         avisos.append(
             "Falta a lista de clientes com acordo aberto, ou ela veio vazia (pasta acordos). A "
             "devolução não foi gerada; "
@@ -322,14 +419,16 @@ def _conferir(
         ("inclusao", "inclusão", len(decisao.inclusao), opcoes.autorizar_inclusao),
         ("devolucao", "devolução", devolver, opcoes.autorizar_devolucao),
     ):
-        if not quantidade or (quantidade <= abertos * LIMITE_SEM_AUTORIZACAO and not variacao):
+        if nome in retidos:
+            continue
+        if not quantidade or (quantidade <= abertos * limite / 100 and not variacao):
             continue
         texto = f"A {rotulo} tem {quantidade} parcela(s), para {abertos} títulos abertos no MAX."
         if autorizada:
             avisos.append(f"{texto} Está fora do normal e foi gerada porque foi autorizada.")
         else:
             retidos.add(nome)
-            motivo = "a base mudou demais de tamanho" if variacao else "passa de 5%"
+            motivo = "a base mudou demais de tamanho" if variacao else f"passa de {_porcento(limite)}"
             avisos.append(
                 f"{texto} O arquivo não foi gerado porque {motivo}: confira as entradas antes de autorizar."
             )
@@ -337,27 +436,35 @@ def _conferir(
 
 
 def _gravar_da_base(
-    gravador: Gravador, base: BaseVic, decisao: Decisao, listas: Listas, dia: date, incluir: bool
+    gravador: Gravador,
+    base: BaseVic,
+    decisao: Decisao,
+    listas: Listas,
+    dia: date,
+    regras: RegrasBatimento,
+    incluir: bool,
 ) -> tuple[int, int]:
     """Relê a base tratada uma vez e grava o que usa a linha inteira.
 
     Devolve a quantidade de contatos e a de baixas que não puderam sair por falta da data de pagamento.
     """
+    nome_base, nome_saida = regras.base.pasta_base, regras.saida.nome_nos_arquivos
     chaves_incluir = decisao.inclusao if incluir else frozenset()
+    chaves_baixar = decisao.baixa if regras.etapas.baixa else frozenset()
     clientes = {a.cpf for a in base.abertas if a.chave in chaves_incluir}
     primeiras: dict[str, list[str]] = {}
     incluidas: list[list[str]] = []
     pagas: list[list[str]] = []
     sem_data = 0
     dos_clientes: dict[str, list[list[str]]] = {}
-    for linha in reler(gravador.caminho("vic_tratada", "vic_tratada")):
+    for linha in reler(gravador.caminho(f"{nome_base}_tratada", f"{nome_base}_tratada")):
         chave, cpf = linha[V["CHAVE"]], linha[V["CPFCNPJ_LIMPO"]]
         if chave in base.repetidas:
             primeiras[chave] = linha
         if chave in chaves_incluir:
             incluidas.append(linha)
-        if chave in decisao.baixa:
-            if ler_data(linha[V["DT_BAIXA"]]) is None:
+        if chave in chaves_baixar:
+            if ler_data(linha[V["DT_BAIXA"]], regras.base.formato_data) is None:
                 sem_data += 1
             else:
                 pagas.append(linha)
@@ -366,34 +473,53 @@ def _gravar_da_base(
 
     gravador.gravar(
         "inconsistencias",
-        "vic_inconsistencias",
+        f"{nome_base}_inconsistencias",
         COLUNAS_VIC_INCONSISTENCIAS,
         linhas_vic_inconsistentes(base.inconsistencias, primeiras),
     )
     for subpasta, nome, colunas, linhas, montar in (
-        ("inclusao", "Batimento_VIC", COLUNAS_INCLUSAO, incluidas, linha_inclusao),
-        ("baixa", "Baixa_VIC", COLUNAS_BAIXA, pagas, linha_baixa),
+        ("inclusao", f"Batimento_{nome_saida}", COLUNAS_INCLUSAO, incluidas, linha_inclusao),
+        ("baixa", f"Baixa_{nome_saida}", COLUNAS_BAIXA, pagas, linha_baixa),
     ):
         for sufixo, parte in _por_campanha(linhas, lambda v: v[V["CPFCNPJ_LIMPO"]], listas):
-            gravador.gravar(subpasta, f"{nome}_{sufixo}", colunas, map(montar, parte))
+            gravador.gravar(subpasta, f"{nome}_{sufixo}", colunas, (montar(v, regras) for v in parte))
+    if not regras.etapas.contatos:
+        return 0, sem_data
     contatos = gravador.gravar(
-        "contatos", "Enriquecimento_VIC", COLUNAS_CONTATOS, linhas_contatos(dos_clientes, dia)
+        "contatos",
+        f"Enriquecimento_{nome_saida}",
+        COLUNAS_CONTATOS,
+        linhas_contatos(dos_clientes, dia, regras),
     )
     return contatos, sem_data
 
 
 def _gravar_devolucoes(
-    gravador: Gravador, decisao: Decisao, listas: Listas, dia: date, devolver: bool
+    gravador: Gravador,
+    decisao: Decisao,
+    listas: Listas,
+    dia: date,
+    regras: RegrasBatimento,
+    devolver: bool,
 ) -> None:
+    nome_saida = regras.saida.nome_nos_arquivos
+
     def gravar(subpasta: str, nome: str, titulos: Iterable[Titulo]) -> None:
-        gravador.gravar(subpasta, nome, COLUNAS_DEVOLUCAO, (linha_devolucao(t, dia) for t in titulos))
+        linhas = (linha_devolucao(t, dia, regras) for t in titulos)
+        gravador.gravar(subpasta, nome, COLUNAS_DEVOLUCAO, linhas)
 
     if devolver:
-        gravar("devolucao", f"Devolucao_VIC_{EXTRA}", decisao.devolucao)
-        gravar("devolucao", f"Devolucao_VIC_{EXTRA}_inconsistencia_em_aberto", decisao.devolucao_com_erro)
+        for (sufixo, certas), (_, com_erro) in zip(
+            _por_campanha(decisao.devolucao, lambda t: t.cpf, listas),
+            _por_campanha(decisao.devolucao_com_erro, lambda t: t.cpf, listas),
+            strict=True,
+        ):
+            nome = f"Devolucao_{nome_saida}_{sufixo}"
+            gravar("devolucao", nome, certas)
+            gravar("devolucao", f"{nome}_inconsistencia_em_aberto", com_erro)
     for nome, titulos in (
-        ("Devolucao_Blacklist_VIC", decisao.blacklist_padrao),
-        ("Devolucao_Blacklist_Sem_Baixa_VIC", decisao.blacklist_sem_baixa),
+        (f"Devolucao_Blacklist_{nome_saida}", decisao.blacklist_padrao),
+        (f"Devolucao_Blacklist_Sem_Baixa_{nome_saida}", decisao.blacklist_sem_baixa),
     ):
         for sufixo, parte in _por_campanha(titulos, lambda t: t.cpf, listas):
             gravar("blacklist", f"{nome}_{sufixo}", parte)
@@ -427,8 +553,8 @@ def _numeros(vic: BaseVic, base: BaseMax, decisao: Decisao, listas: Listas) -> d
     }
 
 
-def _comparar_com_o_anterior(saida: Path, dia: date, lidas: int) -> str:
-    """De um dia para o outro a base muda menos de 1% (passo 3). Vazio se está normal."""
+def _comparar_com_o_anterior(saida: Path, dia: date, lidas: int, normal: float) -> str:
+    """De um dia para o outro a base muda pouco (passo 3). Vazio se está normal."""
     anteriores = []
     for caminho in saida.glob(f"????-??-??/{NOME_RESUMO}"):
         with suppress(ValueError):
@@ -441,9 +567,9 @@ def _comparar_com_o_anterior(saida: Path, dia: date, lidas: int) -> str:
         antes = int(json.loads(caminho.read_text("utf-8"))["numeros"]["vic_lidas"])
     except (OSError, ValueError, KeyError, TypeError):
         return f"Não foi possível comparar o tamanho da base com o de {outro:%d/%m/%Y}."
-    if abs(lidas - antes) <= antes * VARIACAO_NORMAL_DA_BASE:
+    if abs(lidas - antes) <= antes * normal / 100:
         return ""
     return (
-        f"A base da VIC tem {lidas} parcelas e a de {outro:%d/%m/%Y} tinha {antes}. O normal é mudar menos "
-        "de 1%: confira antes de importar."
+        f"A base do cliente tem {lidas} parcelas e a de {outro:%d/%m/%Y} tinha {antes}. O normal é mudar "
+        f"menos de {_porcento(normal)}: confira antes de importar."
     )

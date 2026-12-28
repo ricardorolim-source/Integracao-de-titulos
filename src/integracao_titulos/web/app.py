@@ -49,6 +49,7 @@ from .execucoes import rotas_execucoes
 from .layouts import rotas_layouts
 from .listagem import FUSO_EXIBICAO, FiltroAtual
 from .painel import rotas_painel
+from .regras_batimento import rotas_regras_batimento
 from .seguranca import (
     ESPERA_VERIFICACAO_SEGUNDOS,
     SESSAO_SEGUNDOS,
@@ -77,6 +78,9 @@ ROTULOS = {
     "CSV_BAIXADO": "CSV baixado",
     "BATIMENTO_SOLICITADO": "Batimento solicitado",
     "BATIMENTO_BAIXADO": "Arquivo do batimento baixado",
+    "REGRAS_BATIMENTO_RASCUNHO": "Rascunho das regras do batimento criado",
+    "REGRAS_BATIMENTO_PUBLICADAS": "Regras do batimento publicadas",
+    "REGRAS_BATIMENTO_DESCARTADAS": "Rascunho das regras do batimento descartado",
 }
 LINHAS_PREVIA = 20
 ETAPAS_POR_PAGINA = 200
@@ -143,6 +147,7 @@ def criar_app(recursos: Recursos) -> FastAPI:
     app.include_router(rotas_batimento(recursos, pagina))
     app.include_router(rotas_cadastros(recursos, pagina))
     app.include_router(rotas_layouts(recursos, pagina))
+    app.include_router(rotas_regras_batimento(recursos, pagina))
     return app
 
 

@@ -45,6 +45,8 @@ Se o 001 já tinha sido executado antes das telas de cadastro, execute só
 Se só faltar a tabela `IntegracaoExecucaoEtapas`, execute
 [sql/004_acompanhar_execucoes.sql](sql/004_acompanhar_execucoes.sql). No SQLite, ela é criada ao iniciar.
 Se só faltar a tabela `IntegracaoBatimentos`, execute [sql/005_batimento.sql](sql/005_batimento.sql).
+Se só faltar a tabela `IntegracaoRegrasBatimento`, execute
+[sql/006_regras_batimento.sql](sql/006_regras_batimento.sql).
 Depois, defina no ambiente ou em um arquivo `.env`:
 
 | Variável | Padrão |
@@ -57,8 +59,8 @@ Depois, defina no ambiente ou em um arquivo `.env`:
 | `INTEG_MAX_EXECUCOES_SIMULTANEAS` | `0` (sem limite geral). Máximo de execuções ao mesmo tempo, somando todos os agendadores do mesmo banco; use o mesmo valor em todos os servidores. Cada agendador executa uma por vez |
 | `INTEG_PASTAS_PERMITIDAS` | vazio. Pastas que o painel pode usar como origem ou para a lista de clientes a retirar, separadas por `;` |
 | `INTEG_SFTP_PERMITIDOS` | vazio. Credencial e servidor que o painel pode combinar, como `REFERENCIA@sftp.cliente.com.br:22`, separados por `;` |
-| `INTEG_BATIMENTO_ENTRADA` | `input`. Arquivos recebidos para o batimento, com uma pasta por código de cliente |
-| `INTEG_BATIMENTO_SAIDA` | `output`. Arquivos gerados pelo batimento, com uma pasta por código de cliente |
+| `INTEG_BATIMENTO_ENTRADA` | `input`. Arquivos recebidos para o batimento, com uma pasta por código de cliente e, dentro dela, uma por data |
+| `INTEG_BATIMENTO_SAIDA` | `output`. Arquivos gerados pelo batimento, com uma pasta por código de cliente e, dentro dela, uma por data |
 | `INTEG_COOKIE_SEGURO` | `false`; use `true` com HTTPS |
 
 ## Uso
@@ -119,26 +121,48 @@ Para encerrar um layout, publique uma nova versão com `vigencia_fim`. A versão
 | Execução parece parada | Abrir a execução: o quadro no topo diz se ela trabalha, espera ou parou |
 | Interromper uma execução | **Cancelar** no painel. Os arquivos que faltaram entram na próxima |
 | Apagar uma execução | **Excluir** no painel, se o CSV não foi baixado nem importado. Arquivos ainda na origem serão buscados de novo |
-| Apagar um cliente | **Excluir** em Cadastros, digitando o código. Apaga cadastro, layouts, execuções, arquivos, CSVs, batimentos com a pasta de saída, e histórico; fica só o registro `CLIENTE_EXCLUIDO` em `IntegracaoHistorico` |
+| Apagar um cliente | **Excluir** em Cadastros, digitando o código. Apaga cadastro, layouts, execuções, arquivos, CSVs, regras do batimento, batimentos com a pasta de saída, e histórico; fica só o registro `CLIENTE_EXCLUIDO` em `IntegracaoHistorico` |
 
 ### Batimento
 
-Compara a base do cliente com o MAX e gera os arquivos de importação, com as regras do
-[guia](docs/VIC_como_fazer_o_batimento_a_mao.pdf). Use **Batimento** no painel (com o agendador ligado) ou
-`integracao batimento CODIGO --data AAAA-MM-DD`. As regras e as colunas são as da VIC: outro cliente só funciona se
-mandar os arquivos nesse mesmo formato.
+Compara a base do cliente com o MAX e gera os arquivos de importação. Use **Batimento** no painel (com o agendador
+ligado) ou `integracao batimento CODIGO --data AAAA-MM-DD`.
 
-Cada cliente tem as suas pastas, com o **Código** do cadastro. Elas são criadas com o cliente, ou no primeiro
-batimento. Ao atualizar uma instalação em que `input` e `output` ainda não eram separadas, mova o conteúdo delas
-para a pasta do cliente.
+#### Regras de cada cliente
 
-| Pasta de `input/CODIGO` | O que colocar | Qual arquivo vale |
+Ficam em **Cadastros**, no cliente, em **Regras do batimento**. Só o administrador as altera:
+
+- arquivo da base e relatório do MAX: qual coluna é qual, separador, codificação e formatos de data e valor;
+- listas: colunas de CPF/CNPJ e planilha, aba e regras da blacklist;
+- situações em aberto e pagas, tipos cobrados e prazos;
+- chave da parcela, que precisa ser igual à do MAX;
+- o que gerar (inclusão, contatos, baixa, devolução) e quais listas usar;
+- nomes, CNPJ do credor e códigos dos arquivos gerados, empreendimentos e limites de segurança.
+
+Um cliente novo começa por uma cópia do modelo da VIC, que tem os valores do
+[guia](docs/VIC_como_fazer_o_batimento_a_mao.pdf), ou das regras de outro cliente; o CNPJ do
+credor e os nomes de saída não são copiados. As mudanças ficam em um rascunho
+até **Publicar**; a tela mostra o que muda e confere o começo dos últimos arquivos recebidos. Cada publicação é uma
+versão, e o batimento registra a que usou. **Sem regras publicadas, o cliente não faz batimento.**
+
+As regras são valores. Um cálculo diferente precisa ser programado em
+[batimento](src/integracao_titulos/batimento/) e virar opção em
+[parametros.py](src/integracao_titulos/batimento/parametros.py). No MAX, os títulos precisam vir como Aberto ou
+Liquidado com Acordo para todos os clientes.
+
+#### Pastas
+
+Os arquivos de cada dia ficam em `input/CODIGO/AAAA-MM-DD/`. O botão **Criar as pastas do dia**, na tela Batimento,
+prepara as pastas. Ao atualizar uma instalação em que elas ainda não eram separadas por data, mova o conteúdo de
+`input/CODIGO` para a pasta do dia dele. Os nomes abaixo são os da VIC.
+
+| Pasta de `input/CODIGO/AAAA-MM-DD` | O que colocar | Qual arquivo vale |
 |---|---|---|
 | `vic` | `candiotto.csv` ou o ZIP | O gravado no dia do batimento; de outro dia, só com confirmação |
 | `max` | `MaxSmart_dd_mm_aa.csv` ou o ZIP | O que tem a data do dia no nome |
 | `judicial` | `ClientesJudiciais_dd_mm_aa.csv` ou o ZIP | O que tem a data do dia no nome |
 | `acordos` | CSV com a coluna `CPF_CNPJ` e a data no nome | O do dia. **Sem ele, ou vazio, a devolução não é gerada** |
-| `blacklist` | `Blacklist_VIC_AAAA-MM-DD.xlsx` | A de data mais nova no nome |
+| `blacklist` | `Blacklist_VIC_AAAA-MM-DD.xlsx` | A de data mais nova no nome. Sem nenhuma na pasta do dia, vale a do dia anterior mais próximo que tiver |
 
 A base da VIC tem cerca de 450 MB: ajuste `INTEG_MAX_ARQUIVO_MB` (por exemplo, `1000`).
 
@@ -156,7 +180,8 @@ A saída fica em `output/CODIGO/AAAA-MM-DD/`. Arquivo sem nenhuma linha não é 
 
 O batimento para, sem gravar nada, se faltar ou vier estragado um arquivo obrigatório, se a base ou uma lista for
 de outro dia, ou se houver vencimento inválido. A inclusão ou a devolução fica
-retida, até ser autorizada, se passar de 5% dos títulos abertos ou se a base mudar mais de 1% de um dia para o outro. Refazer um dia guarda a pasta anterior com outro nome. A suspeita de revenda (passo 14 do
+retida, até ser autorizada, se passar do limite das regras (na VIC, 5% dos títulos abertos, ou base que mudou mais de
+1% de um dia para o outro). Refazer um dia guarda a pasta anterior com outro nome. A suspeita de revenda (passo 14 do
 guia) continua sendo conferida por uma pessoa.
 
 ### Filtrar e ordenar
@@ -218,5 +243,6 @@ ficam `INTEG_DADOS_DIR` e o banco.
 
 Os testes usam SQLite. O script do SQL Server é gerado dos mesmos modelos, mas **ainda não foi executado em um
 SQL Server real**.
-#   M C S A - I n t e g a c a o - T i t u l o s  
+#   M C S A - I n t e g a c a o - T i t u l o s 
+ 
  

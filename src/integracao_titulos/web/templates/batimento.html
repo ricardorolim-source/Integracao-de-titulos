@@ -13,6 +13,7 @@
 {% if resumo %}
 {% if resumo.avisos %}<h2>Avisos</h2>
 <ul>{% for a in resumo.avisos %}<li>{{ a }}</li>{% endfor %}</ul>{% endif %}
+{% if resumo.versao_regras %}<p>Regras do batimento: versão {{ resumo.versao_regras }}.{% if resumo.desligadas %} Desligado nas regras: {{ resumo.desligadas|join(", ") }}.{% endif %}</p>{% endif %}
 <h2>Arquivos gerados</h2>
 {% if not vigente %}<p class="mensagem">Este dia foi refeito depois. Use os arquivos do batimento mais recente.</p>{% endif %}
 <div class="rolagem"><table>

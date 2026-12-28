@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% from "regras.html" import tabela %}
+{% block titulo %}Regras do batimento{% endblock %}
+{% block conteudo %}
+<p><a href="/cadastros/clientes/{{ cliente.id }}/batimento">Voltar às regras</a></p>
+<h1>Regras do batimento: {{ cliente.codigo }}, versão {{ registro.versao }}</h1>
+<p>Publicada por {{ registro.atualizado_por }} em {{ registro.atualizado_em|data }}.</p>
+{% for nome, titulo, valores in secoes %}
+<h2>{{ titulo }}</h2>
+{{ tabela(valores) }}
+{% endfor %}
+{% endblock %}

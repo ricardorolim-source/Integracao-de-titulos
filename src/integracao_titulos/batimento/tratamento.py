@@ -1,116 +1,21 @@
-"""Trata a base da VIC e os títulos do MAX (passos 2 a 6 do guia)."""
+"""Trata a base do cliente e os títulos do MAX (passos 2 a 6 do guia)."""
 
 import csv
-import re
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
-from importlib.resources import files
 from pathlib import Path
 from typing import NamedTuple
 
 from ..erros import ErroOperacao
-from .valores import data_br, digitos, ler_data, maiusculas, tipo_parcela, valor_max, valor_vic
+from .colunas import M, V
+from .parametros import RegrasBatimento
+from .valores import data_br, digitos, ler_data, ler_valor, maiusculas, tipo_parcela, valor_vic
 
-COLUNAS_VIC = tuple(
-    [
-        "*CPF/CNPJ",
-        "*NOME / RAZÃO SOCIAL",
-        "*NÚMERO CONTRATO",
-        "DATA CONTRATO",
-        "PLANO",
-        "*PRODUTO",
-        "OBSERVAÇÃO  CONTRATO",
-        "*PARCELA",
-        "*VENCIMENTO",
-        "*VALOR",
-        "OBSERVAÇÃO PARCELA",
-        "TEL. RESIDENCIAL",
-        "TEL. COMERCIAL",
-        "TEL. CELULAR",
-        "EMAIL",
-        "ENDEREÇO",
-        "NUMERO",
-        "BAIRRO",
-        "CEP",
-        "CIDADE",
-        "UF",
-        "RG/IE",
-        "RECEBIDO",
-        "STATUS",
-        "DT_BAIXA",
-        "TIPO",
-        "ORIGEM",
-        "VALOR ORIGINAL",
-        "COLIGADA",
-    ]
-)
-COLUNAS_VIC_TRATADA = tuple(
-    [
-        "CPFCNPJ_CLIENTE",
-        "NOME_RAZAO_SOCIAL",
-        "NUMERO_CONTRATO",
-        "DATA CONTRATO",
-        "PLANO",
-        "PRODUTO",
-        "OBSERVACAO CONTRATO",
-        "PARCELA",
-        "VENCIMENTO",
-        "VALOR",
-        "OBSERVACAO PARCELA",
-        "TEL. RESIDENCIAL",
-        "TEL. COMERCIAL",
-        "TEL. CELULAR",
-        "EMAIL",
-        "ENDERECO",
-        "NUMERO",
-        "BAIRRO",
-        "CEP",
-        "CIDADE",
-        "UF",
-        "RG IE",
-        "RECEBIDO",
-        "STATUS_TITULO",
-        "DT_BAIXA",
-        "TIPO_PARCELA",
-        "ORIGEM",
-        "VALOR ORIGINAL",
-        "COLIGADA",
-        "EMPREENDIMENTO",
-        "DATA_BASE",
-        "CHAVE",
-        "CPFCNPJ_LIMPO",
-        "TEL_RESIDENCIAL_LIMPO",
-        "TEL_COMERCIAL_LIMPO",
-        "TEL_CELULAR_LIMPO",
-        "TELEFONE_LIMPO",
-    ]
-)
-COLUNAS_MAX = tuple(
-    [
-        "CAMPANHA",
-        "CREDOR",
-        "CNPJ_CREDOR",
-        "CPFCNPJ_CLIENTE",
-        "NOME_RAZAO_SOCIAL",
-        "NUMERO_CONTRATO",
-        "OBSERVACAO_CONTRATO",
-        "PARCELA",
-        "VENCIMENTO",
-        "VALOR",
-        "EMPREENDIMENTO",
-        "STATUS_TITULO",
-        "TIPO_PARCELA",
-    ]
-)
-V = {nome: posicao for posicao, nome in enumerate(COLUNAS_VIC_TRATADA)}
-M = {nome: posicao for posicao, nome in enumerate(COLUNAS_MAX)}
 EM_MAIUSCULAS = tuple(
     V[c] for c in ("NOME_RAZAO_SOCIAL", "ENDERECO", "NUMERO", "BAIRRO", "CIDADE", "COLIGADA")
 )
-TIPOS_COBRADOS = frozenset({"PROSOLUTO", "ITBI", "EVOLUCAO DE OBRA"})
 ABERTO, COM_ACORDO = "ABERTO", "LIQUIDADO COM ACORDO"
-CHAVE_VALIDA = re.compile(r"[^\s,./]*-[^\s,./]*")
 LINHAS_DO_EXCEL = 1_048_576
 CHAVE_REPETIDA = "CHAVE repetida em outra linha (o fluxo usa a primeira);"
 
@@ -160,24 +65,24 @@ class BaseMax:
         return [*self.fora_do_padrao, *self.repetidos]
 
 
-def ler_empreendimentos() -> dict[str, str]:
-    texto = files(__package__).joinpath("empreendimentos.csv").read_text("utf-8")
-    return {r["COLIGADA"]: r["EMPREENDIMENTO"] for r in csv.DictReader(texto.splitlines(), delimiter=";")}
-
-
 def tratar_vic(
-    linhas: Iterable[list[str]], sem_baixa: Collection[str], dia: date, base: BaseVic
+    linhas: Iterable[list[str]],
+    sem_baixa: Collection[str],
+    dia: date,
+    base: BaseVic,
+    regras: RegrasBatimento,
 ) -> Iterator[list[str]]:
     """Entrega as linhas tratadas e preenche `base` pelo caminho.
 
     Assim a base inteira não fica na memória.
     """
-    empreendimentos = ler_empreendimentos()
-    data_base = data_br(dia)
+    data_base, cobranca = data_br(dia), regras.cobranca
+    tipos = frozenset(cobranca.tipos_cobrados)
+    tem_coligada = "COLIGADA" in regras.base.colunas_base
     vistas: set[str] = set()
     for bruta in linhas:
         base.lidas += 1
-        linha, vencimento = _tratar_linha(bruta, empreendimentos, data_base)
+        linha, vencimento = _tratar_linha(bruta, regras, data_base)
         chave, cpf = linha[V["CHAVE"]], linha[V["CPFCNPJ_LIMPO"]]
         if ausentes := _ausentes(linha):
             base.inconsistencias.append(Inconsistencia(ausentes, "removida da base", linha))
@@ -193,13 +98,13 @@ def tratar_vic(
             base.inconsistencias.append(Inconsistencia(CHAVE_REPETIDA, "mantida na base", linha))
             continue
         vistas.add(chave)
-        if revisar := _a_revisar(linha):
+        if revisar := _a_revisar(linha, tem_coligada):
             base.inconsistencias.append(Inconsistencia(revisar, "mantida na base", linha))
-        if tipo_parcela(linha[V["TIPO_PARCELA"]]) in TIPOS_COBRADOS:
+        if not tipos or tipo_parcela(linha[V["TIPO_PARCELA"]]) in tipos:
             situacao = maiusculas(linha[V["STATUS_TITULO"]])
-            if situacao == "EM ABERTO":
+            if situacao in cobranca.situacoes_aberto:
                 base.abertas.append(Aberta(chave, cpf, vencimento))
-            elif situacao == "BAIXADO":
+            elif situacao in cobranca.situacoes_pago:
                 base.pagas[chave] = cpf
         base.tratadas += 1
         yield linha
@@ -207,33 +112,31 @@ def tratar_vic(
         exemplos = ", ".join(map(str, base.datas_invalidas[:5]))
         raise ErroOperacao(
             "VENCIMENTO_INVALIDO",
-            f"{len(base.datas_invalidas)} parcela(s) da base da VIC com vencimento inválido "
-            f"(registros {exemplos}). Pergunte à VIC antes de continuar.",
+            f"{len(base.datas_invalidas)} parcela(s) da base do cliente com vencimento inválido "
+            f"(registros {exemplos}). Pergunte ao cliente antes de continuar.",
         )
     if base.lidas in (LINHAS_DO_EXCEL, LINHAS_DO_EXCEL - 1):
         raise ErroOperacao(
-            "BASE_CORTADA", "A base da VIC parece ter sido cortada pelo Excel. Use o original."
+            "BASE_CORTADA", "A base do cliente parece ter sido cortada pelo Excel. Use o original."
         )
     if not base.tratadas:
-        raise ErroOperacao("BASE_VAZIA", "A base da VIC não tem nenhuma parcela aproveitável.")
+        raise ErroOperacao("BASE_VAZIA", "A base do cliente não tem nenhuma parcela aproveitável.")
 
 
-def _tratar_linha(
-    bruta: list[str], empreendimentos: dict[str, str], data_base: str
-) -> tuple[list[str], date | None]:
+def _tratar_linha(bruta: list[str], regras: RegrasBatimento, data_base: str) -> tuple[list[str], date | None]:
     linha = list(bruta)
     for posicao in EM_MAIUSCULAS:
         linha[posicao] = maiusculas(linha[posicao])
-    vencimento = ler_data(linha[V["VENCIMENTO"]])
+    vencimento = ler_data(linha[V["VENCIMENTO"]], regras.base.formato_data)
     if vencimento is not None:
         linha[V["VENCIMENTO"]] = vencimento.isoformat()
-    linha[V["VALOR"]] = valor_vic(linha[V["VALOR"]]) or linha[V["VALOR"]]
+    linha[V["VALOR"]] = _tratar_valor(linha[V["VALOR"]], regras)
     residencial, comercial, celular = (digitos(linha[V[c]]) for c in TELEFONES)
     coligada = linha[V["COLIGADA"]]
     linha += (
-        empreendimentos.get(coligada, coligada),
+        regras.empreendimentos.empreendimentos.get(coligada, coligada),
         data_base,
-        f"{linha[V['NUMERO_CONTRATO']].strip()}-{linha[V['PARCELA']].strip()}",
+        regras.chave.chave_separador.join(linha[V[c]].strip() for c in regras.chave.chave_campos),
         digitos(linha[V["CPFCNPJ_CLIENTE"]]),
         residencial,
         comercial,
@@ -241,6 +144,14 @@ def _tratar_linha(
         residencial or comercial or celular,
     )
     return linha, vencimento
+
+
+def _tratar_valor(texto: str, regras: RegrasBatimento) -> str:
+    """Com vírgula e duas casas. O inválido fica como veio, marcado se pudesse passar por válido."""
+    valor = ler_valor(texto, regras.base.formato_valor)
+    if valor is not None:
+        return valor
+    return texto if valor_vic(texto) is None else f"{texto} (inválido)"
 
 
 TELEFONES = ("TEL. RESIDENCIAL", "TEL. COMERCIAL", "TEL. CELULAR")
@@ -255,12 +166,12 @@ def _ausentes(linha: list[str]) -> str:
     return " ".join(motivos)
 
 
-def _a_revisar(linha: list[str]) -> str:
-    """Continuam no batimento, mas a VIC precisa ser avisada (seção 4 do guia)."""
+def _a_revisar(linha: list[str], tem_coligada: bool) -> str:
+    """Continuam no batimento, mas o cliente precisa ser avisado (seção 4 do guia)."""
     motivos = []
     if not linha[V["STATUS_TITULO"]].strip():
         motivos.append("STATUS vazio;")
-    if not linha[V["COLIGADA"]]:
+    if tem_coligada and not linha[V["COLIGADA"]]:
         motivos.append("COLIGADA vazia;")
     if len(linha[V["CPFCNPJ_LIMPO"]]) not in (11, 14):
         motivos.append("CPF/CNPJ sem 11 nem 14 números;")
@@ -269,14 +180,15 @@ def _a_revisar(linha: list[str]) -> str:
     return " ".join(motivos)
 
 
-def tratar_max(linhas: Iterable[list[str]]) -> BaseMax:
+def tratar_max(linhas: Iterable[list[str]], regras: RegrasBatimento) -> BaseMax:
+    chave_valida = regras.chave.padrao_no_max
     titulos: list[Titulo] = []
     fora_do_padrao: list[Titulo] = []
     repetidos: list[Titulo] = []
     vistas: set[str] = set()
     for numero, bruta in enumerate(linhas, start=2):
-        titulo = _ler_titulo(bruta, numero)
-        if not CHAVE_VALIDA.fullmatch(titulo.chave):
+        titulo = _ler_titulo(bruta, numero, regras)
+        if not chave_valida.fullmatch(titulo.chave):
             fora_do_padrao.append(titulo)
         elif titulo.chave in vistas:
             repetidos.append(titulo)
@@ -288,7 +200,7 @@ def tratar_max(linhas: Iterable[list[str]]) -> BaseMax:
     return BaseMax(titulos, fora_do_padrao, repetidos)
 
 
-def _ler_titulo(bruta: list[str], numero: int) -> Titulo:
+def _ler_titulo(bruta: list[str], numero: int, regras: RegrasBatimento) -> Titulo:
     linha = list(bruta)
     chave = linha[M["PARCELA"]].strip()
     situacao = maiusculas(linha[M["STATUS_TITULO"]])
@@ -296,7 +208,8 @@ def _ler_titulo(bruta: list[str], numero: int) -> Titulo:
         raise _max_invalido("tem parcela de acordo; refaça o relatório só com origem C ou I", numero)
     if situacao not in (ABERTO, COM_ACORDO):
         raise _max_invalido("só pode ter títulos Aberto e Liquidado com Acordo", numero)
-    vencimento, valor = ler_data(linha[M["VENCIMENTO"]]), valor_max(linha[M["VALOR"]])
+    vencimento = ler_data(linha[M["VENCIMENTO"]], regras.max.formato_data)
+    valor = ler_valor(linha[M["VALOR"]], regras.max.formato_valor)
     cpf = digitos(linha[M["CPFCNPJ_CLIENTE"]])
     if vencimento is None or valor is None or len(cpf) not in (11, 14):
         raise _max_invalido("há título sem CPF/CNPJ completo, vencimento ou valor válido", numero)

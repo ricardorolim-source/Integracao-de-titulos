@@ -122,6 +122,43 @@ ROTULOS = {
     "varios": "Se houver mais de um e-mail",
     "vigencia_fim": "Vale até",
     "vigencia_inicio": "Vale a partir de",
+    # Regras do batimento
+    "pasta_base": "Pasta da base do cliente",
+    "formato_data": "Ordem da data",
+    "formato_valor": "O que separa os centavos",
+    "aceitar_outras_colunas": "Aceitar colunas que não estão nas regras",
+    "colunas_base": "Colunas da base",
+    "colunas_max": "Colunas do relatório do MAX",
+    "colunas_documento": "Nomes da coluna de CPF/CNPJ nas listas de judiciais e de acordos",
+    "planilha_blacklist": "Planilha da blacklist",
+    "aba_blacklist": "Aba da blacklist",
+    "coluna_blacklist": "Coluna do CPF/CNPJ na blacklist",
+    "coluna_regra_blacklist": "Coluna da regra na blacklist",
+    "regra_padrao": "Regra: não cobrar, mas dar baixa",
+    "regra_sem_baixa": "Regra: não cobrar nem dar baixa",
+    "situacoes_aberto": "Situações que valem como em aberto",
+    "situacoes_pago": "Situações que valem como paga",
+    "tipos_cobrados": "Tipos de parcela cobrados",
+    "dias_incluir": "Dias de atraso para incluir",
+    "dias_devolver": "Atraso máximo, em dias, para devolver o cliente que ficou recente",
+    "chave_campos": "Colunas que formam a chave",
+    "chave_separador": "Separador da chave",
+    "inclusao": "Gerar a inclusão",
+    "contatos": "Gerar os contatos",
+    "baixa": "Gerar a baixa",
+    "devolucao": "Gerar a devolução",
+    "usar_blacklist": "Usar a blacklist",
+    "usar_judicial": "Usar a lista de clientes judiciais",
+    "judicial_impede_devolucao": "Não devolver clientes judiciais",
+    "acordo_impede_devolucao": "Não devolver clientes com acordo aberto",
+    "nome_nos_arquivos": "Nome do cliente nos arquivos",
+    "cnpj_credor": "CNPJ do credor",
+    "status_baixa": "Status da baixa",
+    "status_devolucao": "Status da devolução",
+    "observacao_contatos": "Observação dos contatos",
+    "empreendimentos": "Empresas e empreendimentos",
+    "limite_sem_autorizacao": "Inclusão ou devolução que exige autorização (% dos abertos no MAX)",
+    "variacao_da_base": "Variação normal da base de um dia para o outro (%)",
 }
 AJUDAS = {
     "aba": "Deixe vazio só se a planilha tiver uma única aba.",
@@ -144,6 +181,25 @@ AJUDAS = {
     "saida": "Exemplo: %Y-%m-%d.",
     "varios": "O primeiro só é usado se tudo no campo for endereço de e-mail.",
     "valor_regra": "Exemplo: SEM BAIXA. Maiúsculas não importam.",
+    # Regras do batimento
+    "pasta_base": "Nome da pasta dentro de input, no cliente e no dia. Também dá nome à base tratada.",
+    "formato_data": "Datas como 2026-12-23 são sempre aceitas.",
+    "aceitar_outras_colunas": "Desmarcado, o batimento para se o arquivo tiver coluna nova.",
+    "colunas_base": "Uma por linha: a do sistema => a do arquivo. Apague a linha da que o arquivo não tem.",
+    "colunas_max": "Uma por linha: a do sistema => a do relatório. Apague a linha da que ele não tem.",
+    "colunas_documento": "Um por linha. Vale o primeiro que estiver no arquivo.",
+    "planilha_blacklist": "Exemplo: Blacklist_VIC*.xlsx. Vale a mais nova, pela data AAAA-MM-DD do nome.",
+    "situacoes_aberto": "Uma por linha. Maiúsculas não importam.",
+    "situacoes_pago": "Uma por linha. Maiúsculas não importam.",
+    "tipos_cobrados": "Um por linha. Deixe vazio só se a base não tiver a coluna de tipo.",
+    "dias_incluir": "A parcela mais antiga do cliente precisa ter pelo menos esse atraso.",
+    "dias_devolver": "Precisa ser menor que o de incluir.",
+    "chave_campos": "Uma por linha, na ordem. Precisa dar o mesmo texto da coluna PARCELA do MAX.",
+    "acordo_impede_devolucao": "Marcado, a devolução só sai se a lista de acordos vier.",
+    "cnpj_credor": "Com pontuação: 00.000.000/0000-00.",
+    "nome_nos_arquivos": "Exemplo: VIC gera Baixa_VIC_1_extra. Sem espaços nem acentos.",
+    "observacao_contatos": "O sistema acrescenta a data.",
+    "empreendimentos": "Uma por linha: empresa => empreendimento. As outras saem com o próprio nome.",
 }
 AJUDA_POSICOES = "Uma por linha: NOME;início;tamanho. A primeira posição é 1."
 AJUDA_MAPA = "Uma por linha: valor do arquivo => valor de saída."
@@ -188,6 +244,11 @@ OPCOES = {
     ".": "Ponto (.)",
     "|": "Barra vertical (|)",
     "": "Nada",
+    "dma": "Dia, mês e ano (31/12/2026)",
+    "mda": "Mês, dia e ano (12/31/2026)",
+    "amd": "Ano, mês e dia (20261231)",
+    "virgula": "Vírgula (1.234,56)",
+    "ponto": "Ponto (1,234.56)",
 }
 
 MENSAGENS = {
@@ -199,6 +260,8 @@ MENSAGENS = {
     "int_parsing": "informe um número inteiro",
     "dict_type": "cada linha precisa de um único =>, sem repetir o valor da esquerda",
     "decimal_parsing": "informe um número, com ponto decimal",
+    "float_parsing": "informe um número",
+    "greater_than": "precisa ser mais que {gt}",
     "greater_than_equal": "o mínimo é {ge}",
     "less_than_equal": "o máximo é {le}",
     "literal_error": "escolha uma das opções",
@@ -294,13 +357,15 @@ def _entrada(chave: str, nome: str, campo: FieldInfo, valor: Any, possiveis: Seq
             else [f"{k} {SEPARADOR_MAPA} {v}" for k, v in (valor or {}).items()]
         )
         texto = "\n".join(linhas)
-        return Entrada(chave, rotulo, "linhas", texto, obrigatorio=obrigatorio, ajuda=AJUDA_MAPA)
+        return Entrada(chave, rotulo, "linhas", texto, obrigatorio=obrigatorio, ajuda=ajuda or AJUDA_MAPA)
     if nome == "delimitador":
         visivel = "\\t" if valor == "\t" else valor or ""
         return Entrada(chave, rotulo, "texto", visivel, obrigatorio=obrigatorio, ajuda=AJUDA_TABULACAO)
     if nome == "descricao":
         return Entrada(chave, rotulo, "linhas", valor or "", obrigatorio=obrigatorio)
-    tipo = {int: "numero", date: "data", str: "texto", Decimal: "texto"}[base]
+    tipo = {int: "numero", date: "data", str: "texto", Decimal: "texto", float: "texto"}[base]
+    if base is float and isinstance(valor, float):
+        valor = f"{valor:g}".replace(".", ",")
     return Entrada(chave, rotulo, tipo, "" if valor is None else valor, (), obrigatorio, ajuda)
 
 
@@ -356,19 +421,23 @@ def _ler_valor(nome: str, base: Any, texto: str) -> Any:
             nomes = tuple(ColunaPosicional.model_fields)
             return [dict(zip(nomes, map(str.strip, x.rsplit(";", 2)), strict=False)) for x in linhas]
         return linhas
+    if base is float:
+        return texto.strip().replace(",", ".")
     if nome == "delimitador" and base is str:
         return "\t" if texto == "\\t" else texto
     return texto if nome in NAO_APARAR or origem is Literal else texto.strip()
 
 
-def traduzir_erros(erro: ValidationError) -> list[str]:
-    """Mensagens em português, sem o valor digitado."""
+def traduzir_erros(erro: ValidationError, secoes: Mapping[str, str] | None = None) -> list[str]:
+    """Mensagens em português, sem o valor digitado. `secoes` dá o nome da primeira parte do caminho."""
     mensagens = []
     for item in erro.errors(include_url=False, include_input=False):
         mensagem = MENSAGENS.get(item["type"], item["msg"].removeprefix("Value error, "))
         if item["type"] in MENSAGENS:
             mensagem = mensagem.format(**item.get("ctx", {}))
         partes = [_nome_da_parte(p) for p in item["loc"] if p not in REGRAS and p not in _DISCRIMINADORES]
+        if secoes and item["loc"] and item["loc"][0] in secoes:
+            partes[0] = secoes[item["loc"][0]]
         mensagens.append(f"{' › '.join(partes)}: {mensagem}" if partes else mensagem)
     return list(dict.fromkeys(mensagens))
 

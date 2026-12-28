@@ -18,6 +18,7 @@ from sqlalchemy import Engine, inspect, select, true
 from .ambiente import Ambiente
 from .armazenamento import Armazenamento
 from .banco import criar_motor, criar_sessoes, gerar_ddl_sqlserver, ligar_batimentos_ao_cliente
+from .batimento.cadastro import criar_tabela_de_regras, regras_publicadas
 from .batimento.rotina import Opcoes, executar_batimento
 from .cadastro import ler_origem, publicar
 from .captura import Recursos
@@ -60,8 +61,10 @@ def _conferir_tabelas(motor: Engine) -> None:
         )
     if faltantes == esperadas:
         raise ErroOperacao("BANCO_AUSENTE", "O banco ainda não foi criado. Execute: integracao criar-banco")
+    if "IntegracaoBatimentos" not in faltantes:
+        _conferir_batimentos(motor)
+        criar_tabela_de_regras(motor)
     Base.metadata.create_all(motor)
-    _conferir_batimentos(motor)
 
 
 def _conferir_batimentos(motor: Engine) -> None:
@@ -80,7 +83,10 @@ def _criar_banco(args: argparse.Namespace, ambiente: Ambiente) -> None:
     motor = criar_motor(ambiente.banco_url)
     if motor.dialect.name != "sqlite":
         raise ErroOperacao("USE_SCRIPT", "No SQL Server, execute sql/001_criar_tabelas.sql com o DBA.")
-    Base.metadata.create_all(motor)
+    if inspect(motor).has_table("IntegracaoClientes"):
+        _conferir_tabelas(motor)  # já existe: atualiza, sem pular o que vem com a tabela nova
+    else:
+        Base.metadata.create_all(motor)
     print("Banco SQLite pronto.")
 
 
@@ -177,9 +183,13 @@ def _agendador(args: argparse.Namespace, ambiente: Ambiente) -> None:
 
 def _batimento(args: argparse.Namespace, ambiente: Ambiente) -> None:
     opcoes = Opcoes(args.confirmar_data, args.autorizar_inclusao, args.autorizar_devolucao, args.refazer)
-    _integracao_id(_recursos(ambiente), args.codigo)
+    recursos = _recursos(ambiente)
+    cliente_id = _integracao_id(recursos, args.codigo)
+    with recursos.sessoes() as sessao:
+        publicadas = regras_publicadas(sessao, cliente_id)
+    print(f"Regras do batimento: versão {publicadas.versao}.")
     ambiente = ambiente.do_cliente(args.codigo)
-    resumo = executar_batimento(ambiente, args.data, opcoes, print)
+    resumo = executar_batimento(ambiente, args.data, publicadas.regras, opcoes, print, publicadas.versao)
     for nome, quantidade in resumo.numeros.items():
         print(f"  {nome}: {quantidade}")
     for aviso in resumo.avisos:

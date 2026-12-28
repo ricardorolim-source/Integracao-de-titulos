@@ -17,11 +17,11 @@ from pathlib import Path
 
 from ..erros import ErroOperacao
 from ..parsers.texto import TAMANHO_MAXIMO_CELULA, LinhasJuntadas
+from .parametros import ArquivoCsv
 from .valores import digitos
 
 DATA_NO_NOME = re.compile(r"_([0-9]{2})_([0-9]{2})_([0-9]{2})(?![0-9])")
 BLOCO = 1024 * 1024
-COLUNAS_DOCUMENTO = ("CPF_CNPJ", "CPFCNPJ_CLIENTE", "CPF/CNPJ", "CPF")
 
 
 @dataclass(frozen=True)
@@ -135,26 +135,37 @@ def resumo_sha256(caminho: Path) -> str:
 
 
 @contextmanager
-def _abrir(entrada: Entrada) -> Iterator[io.TextIOWrapper]:
+def _abrir(entrada: Entrada, codificacao: str) -> Iterator[io.TextIOWrapper]:
     if entrada.interno is None:
-        with entrada.caminho.open(encoding="utf-8-sig", newline="") as texto:
+        with entrada.caminho.open(encoding=codificacao, newline="") as texto:
             yield texto
         return
     with zipfile.ZipFile(entrada.caminho) as pacote, pacote.open(entrada.interno) as bruto:
-        yield io.TextIOWrapper(bruto, encoding="utf-8-sig", newline="")
+        yield io.TextIOWrapper(bruto, encoding=codificacao, newline="")
 
 
-def ler_linhas(entrada: Entrada, colunas: tuple[str, ...] | None = None) -> Iterator[list[str]]:
-    """Entrega o cabeçalho e depois cada linha. Linhas partidas no meio de um campo são juntadas (passo 2)."""
+def ler_linhas(
+    entrada: Entrada, layout: ArquivoCsv | None = None, colunas: dict[str, str] | None = None
+) -> Iterator[list[str]]:
+    """Entrega o cabeçalho e depois cada linha.
+
+    `colunas` diz, para cada coluna do sistema, qual é a do arquivo: a linha sai na ordem dela, com vazio no
+    que o arquivo não tem (""), e as linhas partidas no meio de um campo são juntadas (passo 2).
+    """
     csv.field_size_limit(TAMANHO_MAXIMO_CELULA)
+    delimitador = layout.delimitador if layout else ";"
+    # O utf-8-sig lê com e sem a marca do início do arquivo.
+    codificacao = layout.codificacao if layout and layout.codificacao != "utf-8" else "utf-8-sig"
     contador = None
     try:
-        with _abrir(entrada) as texto:
-            contador = LinhasJuntadas(texto, ";", len(colunas) - 1 if colunas else 0)
-            leitor = csv.reader(contador, delimiter=";", strict=True)
+        with _abrir(entrada, codificacao) as texto:
+            contador = LinhasJuntadas(texto, delimitador, 0)
+            leitor = csv.reader(contador, delimiter=delimitador, strict=True)
             cabecalho = [c.strip() for c in next(leitor, [])]
-            if colunas and tuple(cabecalho) != colunas:
-                raise _invalida(entrada.nome, f"o cabeçalho mudou; são esperadas {len(colunas)} colunas.")
+            posicoes = None
+            if layout and colunas:
+                posicoes = _posicoes(entrada.nome, cabecalho, colunas, layout.aceitar_outras_colunas)
+                contador.separadores = len(cabecalho) - 1
             yield cabecalho
             for linha in leitor:
                 if len(linha) != len(cabecalho):
@@ -163,21 +174,34 @@ def ler_linhas(entrada: Entrada, colunas: tuple[str, ...] | None = None) -> Iter
                     raise _invalida(
                         entrada.nome, f"a linha {contador.lidas} não tem {len(cabecalho)} colunas."
                     )
-                yield linha
+                yield linha if posicoes is None else [linha[p] if p >= 0 else "" for p in posicoes]
     except (UnicodeDecodeError, csv.Error):
         perto = f" perto da linha {contador.lidas}" if contador else ""
         raise _invalida(entrada.nome, f"texto ou aspas inválidos{perto}.") from None
-    except (zipfile.BadZipFile, OSError, RuntimeError):
+    except (zipfile.BadZipFile, zlib.error, OSError, RuntimeError):
         raise _invalida(entrada.nome, "não foi possível ler o arquivo inteiro.") from None
 
 
-def ler_documentos(entrada: Entrada) -> frozenset[str]:
+def _posicoes(
+    nome: str, cabecalho: list[str], colunas: dict[str, str], aceitar_outras: bool
+) -> list[int] | None:
+    """Onde está cada coluna no arquivo; -1 para a que ele não tem. None se já estão na ordem."""
+    pedidas = [c for c in colunas.values() if c]
+    if faltando := sorted({c for c in pedidas if cabecalho.count(c) != 1}):
+        raise _invalida(nome, f"o cabeçalho mudou; precisa ter, uma vez cada: {', '.join(faltando)}.")
+    if not aceitar_outras and (sobrando := len(set(cabecalho) - set(pedidas))):
+        raise _invalida(nome, f"o cabeçalho mudou; tem {sobrando} coluna(s) que não estão nas regras.")
+    posicoes = [cabecalho.index(c) if c else -1 for c in colunas.values()]
+    return None if posicoes == list(range(len(cabecalho))) else posicoes
+
+
+def ler_documentos(entrada: Entrada, colunas: tuple[str, ...]) -> frozenset[str]:
     """CPF/CNPJ, só com números, de uma lista de clientes (judiciais ou com acordo)."""
     linhas = ler_linhas(entrada)
     cabecalho = next(linhas)
-    posicoes = [cabecalho.index(c) for c in COLUNAS_DOCUMENTO if c in cabecalho]
+    posicoes = [cabecalho.index(c) for c in colunas if c in cabecalho]
     if len(posicoes) != 1:
-        raise _invalida(entrada.nome, f"precisa ter uma destas colunas: {', '.join(COLUNAS_DOCUMENTO)}.")
+        raise _invalida(entrada.nome, f"precisa ter uma destas colunas: {', '.join(colunas)}.")
     documentos = set()
     for numero, linha in enumerate(linhas, start=2):
         documento = digitos(linha[posicoes[0]])

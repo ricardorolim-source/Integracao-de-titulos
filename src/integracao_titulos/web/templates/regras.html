@@ -1,0 +1,6 @@
+{% macro tabela(valores) %}
+<div class="rolagem"><table><tbody>
+{% for v in valores %}<tr><th scope="row">{{ v.rotulo }}</th><td>{% if v.linhas %}<details><summary>{{ v.texto }}</summary>{% for linha in v.linhas %}{{ linha }}<br>{% endfor %}</details>{% else %}{{ v.texto }}{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endmacro %}

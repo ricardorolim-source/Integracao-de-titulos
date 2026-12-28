@@ -7,17 +7,19 @@
 <p>Compara a base do cliente com o MAX e gera inclusão, baixa, devolução, blacklist e contatos.</p>
 {% if clientes %}
 <form method="{{ "post" if usuario.pode_operar else "get" }}" action="/batimento" class="filtro">
-<label>Cliente <select name="cliente" required><option value="">Escolha</option>{% for c in clientes %}<option value="{{ c.codigo }}"{% if c.codigo == cliente %} selected{% endif %}>{{ c.codigo }}{% if not c.ativo %} (inativo){% endif %}</option>{% endfor %}</select></label>
+<label>Cliente <select name="cliente" required><option value="">Escolha</option>{% for c in clientes %}<option value="{{ c.codigo }}"{% if c.codigo == cliente %} selected{% endif %}>{{ c.codigo }}{% if not c.ativo %} (inativo){% endif %}{% if c.id not in com_regras %} (sem regras){% endif %}</option>{% endfor %}</select></label>
 {% if usuario.pode_operar %}
-<label>Dia do batimento <input type="date" name="dia" value="{{ hoje }}" max="{{ hoje }}" required></label>
+<label>Dia do batimento <input type="date" name="dia" value="{{ dia }}" max="{{ hoje }}" required></label>
 <label><span><input type="checkbox" name="confirmar_data" value="true"> Conferi: a base do cliente é mesmo desse dia</span></label>
 <label><span><input type="checkbox" name="autorizar_inclusao" value="true"> Autorizo a inclusão fora do normal</span></label>
 <label><span><input type="checkbox" name="autorizar_devolucao" value="true"> Autorizo a devolução fora do normal</span></label>
 <label><span><input type="checkbox" name="refazer" value="true"> Refazer, se esse dia já foi feito (a pasta anterior é guardada)</span></label>
 {% endif %}
-<div class="acoes">{% if usuario.pode_operar %}<button>Fazer o batimento</button> {% endif %}{% if clientes|length > 1 %}<button class="secundario" formmethod="get" formnovalidate>Ver batimentos do cliente</button> {% endif %}{% if usuario.pode_operar %}<span class="nota">Marque as opções só se o sistema pedir.</span>{% endif %}</div>
+<div class="acoes">{% if usuario.pode_operar %}<button>Fazer o batimento</button> <button class="secundario" formaction="/batimento/pastas">Criar as pastas do dia</button> {% endif %}{% if clientes|length > 1 %}<button class="secundario" formmethod="get" formnovalidate>Ver batimentos do cliente</button> {% endif %}{% if usuario.pode_operar %}<span class="nota">Marque as opções só se o sistema pedir.</span>{% endif %}</div>
 </form>
-{% if usuario.pode_operar %}<p class="nota">Arquivos de entrada: <code>{{ entrada }}</code>, nas pastas vic, max, judicial, acordos e blacklist.</p>{% endif %}
+{% if problema %}<p class="mensagem">{{ problema }}</p>
+{% elif cliente and not pastas %}<p class="mensagem">Este cliente ainda não tem regras do batimento publicadas. Um administrador as cadastra em Cadastros, no cliente.</p>
+{% elif usuario.pode_operar %}<p class="nota">Arquivos de entrada: <code>{{ entrada }}</code>{% if pastas %}, nas pastas {{ pastas|join(", ") }}{% endif %}. Cada dia tem a sua pasta.{% if "blacklist" in pastas %} Sem blacklist nova, vale a última recebida.{% endif %}</p>{% endif %}
 {% else %}<p>Nenhum cliente cadastrado.</p>{% endif %}
 {% if cliente and clientes|length > 1 %}<p>Batimentos de {{ cliente }}. <a href="/batimento">Ver de todos os clientes</a></p>{% endif %}
 {% if pedidos %}

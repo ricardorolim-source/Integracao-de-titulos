@@ -11,10 +11,12 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
+from conftest import publicar_regras
 from integracao_titulos.batimento import fila, rotina
+from integracao_titulos.batimento.colunas import COLUNAS_MAX, COLUNAS_VIC
 from integracao_titulos.batimento.entradas import localizar
+from integracao_titulos.batimento.parametros import regras_da_vic
 from integracao_titulos.batimento.rotina import Opcoes, executar_batimento
-from integracao_titulos.batimento.tratamento import COLUNAS_MAX, COLUNAS_VIC
 from integracao_titulos.batimento.valores import ler_data, pontuar, telefone, valor_max, valor_vic
 from integracao_titulos.erros import ErroOperacao
 from integracao_titulos.modelos import (
@@ -92,11 +94,13 @@ def do_cliente(recursos, codigo=CLIENTE):
     return recursos.ambiente.do_cliente(codigo)
 
 
-def cadastrar(recursos, codigo, ativo=True):
+def cadastrar(recursos, codigo, ativo=True, com_regras=True):
     with recursos.sessoes.begin() as sessao:
         cliente = IntegracaoCliente(codigo=codigo, nome=f"Cliente {codigo}", pessoas_id=1, ativo=ativo)
         sessao.add(cliente)
         sessao.flush()
+        if com_regras:
+            publicar_regras(sessao, cliente.id)
         return cliente.id
 
 
@@ -109,7 +113,7 @@ def recursos(recursos):
 @pytest.fixture
 def pastas(recursos):
     """Os casos do guia: um cliente para cada situação, mais títulos em volume para não passar de 5%."""
-    raiz = do_cliente(recursos).batimento_entrada
+    raiz = do_cliente(recursos).batimento_entrada / DIA.isoformat()
     cheio = [maximo(f"1-{n}", HUGO) for n in range(200)]
     gravar_csv(
         raiz / "vic" / "candiotto.csv",
@@ -167,8 +171,8 @@ def trocar(caminho, colunas, mudar):
     gravar_csv(caminho, colunas, mudar(linhas))
 
 
-def rodar(recursos, dia=DIA, **opcoes):
-    return executar_batimento(do_cliente(recursos), dia, Opcoes(**opcoes))
+def rodar(recursos, dia=DIA, regras=None, **opcoes):
+    return executar_batimento(do_cliente(recursos), dia, regras or regras_da_vic(), Opcoes(**opcoes))
 
 
 def ler(recursos, subpasta, nome):
@@ -762,9 +766,9 @@ def test_cada_cliente_tem_as_suas_pastas_e_os_seus_batimentos(recursos, navegado
     # O outro cliente não enxerga os arquivos da Vick, e a mensagem mostra onde colocar os dele.
     sem_arquivos = navegador.get("/batimento/1").text
     assert "Batimento Outro" in sem_arquivos and "ENTRADA_AUSENTE" in sem_arquivos
-    entrada = recursos.ambiente.batimento_entrada / "Outro"
+    entrada = recursos.ambiente.batimento_entrada / "Outro" / DIA.isoformat()
     assert str(entrada / "vic") in sem_arquivos
-    assert sorted(p.name for p in entrada.iterdir()) == sorted(rotina.PASTAS_ENTRADA)
+    assert sorted(p.name for p in entrada.iterdir()) == ["acordos", "blacklist", "judicial", "max", "vic"]
     assert (recursos.ambiente.batimento_saida / "Vick" / DIA.isoformat() / "baixa").is_dir()
     assert list((recursos.ambiente.batimento_saida / "Outro").iterdir()) == []
 

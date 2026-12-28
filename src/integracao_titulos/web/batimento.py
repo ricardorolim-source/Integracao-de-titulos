@@ -1,17 +1,20 @@
 """Tela do batimento de cada cliente: pedir, acompanhar e baixar os arquivos."""
 
 import json
+from contextlib import suppress
 from datetime import date
 from typing import Annotated
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
+from ..batimento.cadastro import clientes_com_regras, regras_publicadas
 from ..batimento.entradas import resumo_sha256
 from ..batimento.fila import enfileirar_batimento
-from ..batimento.rotina import Opcoes
+from ..batimento.rotina import Opcoes, criar_pastas_entrada, pasta_do_dia
 from ..cadastro import registrar_historico
 from ..captura import Recursos
 from ..erros import ErroOperacao
@@ -20,7 +23,7 @@ from .seguranca import Leitor, Operador
 
 BATIMENTOS_NA_LISTA = 30
 NUMEROS = {
-    "vic_lidas": "Parcelas na base da VIC",
+    "vic_lidas": "Parcelas na base do cliente",
     "vic_tratadas": "Parcelas depois do tratamento",
     "vic_sem_baixa": "Retiradas: clientes SEM BAIXA",
     "max_lidos": "Títulos no MAX",
@@ -67,12 +70,18 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
         return pedido
 
     @rotas.get("")
-    def listar(request: Request, usuario: Leitor, cliente: str = "") -> Response:
+    def listar(request: Request, usuario: Leitor, cliente: str = "", dia: str = "") -> Response:
+        escolhido = date.today()
+        with suppress(ValueError):
+            escolhido = min(date.fromisoformat(dia), escolhido)
         with recursos.sessoes() as sessao:
             clientes = sessao.execute(
-                select(IntegracaoCliente.codigo, IntegracaoCliente.ativo).order_by(IntegracaoCliente.codigo)
+                select(IntegracaoCliente.id, IntegracaoCliente.codigo, IntegracaoCliente.ativo).order_by(
+                    IntegracaoCliente.codigo
+                )
             ).all()
             codigos = [c.codigo for c in clientes]
+            com_regras = clientes_com_regras(sessao)
             if len(codigos) == 1:
                 cliente = codigos[0]
             elif cliente not in codigos:
@@ -87,6 +96,13 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
             if cliente:
                 consulta = consulta.where(IntegracaoCliente.codigo == cliente)
             pedidos = sessao.scalars(consulta).all()
+            pastas, problema = (), ""
+            for c in clientes:
+                if c.codigo == cliente and c.id in com_regras:
+                    try:
+                        pastas = regras_publicadas(sessao, c.id).regras.pastas_entrada
+                    except ErroOperacao as erro:
+                        problema = erro.mensagem
         return pagina(
             request,
             "batimentos.html",
@@ -94,7 +110,11 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
             pedidos=pedidos,
             clientes=clientes,
             cliente=cliente,
-            entrada=recursos.ambiente.do_cliente(cliente or "CÓDIGO").batimento_entrada.resolve(),
+            entrada=pasta_do_dia(recursos.ambiente.do_cliente(cliente or "CÓDIGO"), escolhido).resolve(),
+            pastas=pastas,
+            problema=problema,
+            com_regras=com_regras,
+            dia=escolhido.isoformat(),
             hoje=date.today().isoformat(),
             limite=BATIMENTOS_NA_LISTA,
         )
@@ -113,6 +133,28 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
         with recursos.sessoes.begin() as sessao:
             batimento_id = enfileirar_batimento(sessao, cliente, dia, opcoes, usuario.login).id
         return RedirectResponse(f"/batimento/{batimento_id}", status_code=303)
+
+    @rotas.post("/pastas")
+    def preparar_pastas(
+        usuario: Operador, cliente: Annotated[str, Form()], dia: Annotated[date, Form()]
+    ) -> Response:
+        """Cria as pastas do dia, para a pessoa só copiar os arquivos."""
+        if dia > date.today():
+            raise ErroOperacao("DIA_FUTURO", "O dia do batimento não pode ser futuro.")
+        with recursos.sessoes() as sessao:
+            cliente_id = sessao.scalar(
+                select(IntegracaoCliente.id).where(IntegracaoCliente.codigo == cliente)
+            )
+            if cliente_id is None:
+                raise ErroOperacao("INTEGRACAO_AUSENTE", "Escolha um cliente da lista.")
+            regras = regras_publicadas(sessao, cliente_id).regras
+        try:
+            criar_pastas_entrada(recursos.ambiente.do_cliente(cliente), dia, regras)
+        except OSError as erro:
+            raise ErroOperacao(
+                "PASTA_INACESSIVEL", f"Não foi possível criar as pastas ({type(erro).__name__})."
+            ) from None
+        return RedirectResponse(f"/batimento?{urlencode({'cliente': cliente, 'dia': dia})}", status_code=303)
 
     @rotas.get("/{batimento_id}")
     def ver(request: Request, batimento_id: int, usuario: Leitor) -> Response:
