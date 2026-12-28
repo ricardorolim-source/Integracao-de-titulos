@@ -5,8 +5,8 @@ import logging
 import os
 import shutil
 import uuid
-from collections.abc import Callable, Iterable
-from contextlib import suppress
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
@@ -15,9 +15,19 @@ from ..ambiente import Ambiente
 from ..configuracao import ListaExclusao
 from ..erros import ErroOperacao
 from ..listas import RegrasLidas, ler_regras
-from .colunas import COLUNAS_BASE, COLUNAS_MAX, COLUNAS_VIC_TRATADA, V
-from .entradas import Entrada, exigir, ler_documentos, ler_linhas, localizar, resumo_sha256
-from .parametros import RegrasBatimento
+from ..manutencao import exigir_pasta_permitida, normalizar
+from .colunas import COLUNAS_BASE, COLUNAS_MAX, COLUNAS_VIC_TRATADA, M, V
+from .entradas import (
+    Entrada,
+    com_outro_nome,
+    exigir,
+    ler_listas,
+    ler_partes,
+    listar_nomes,
+    localizar,
+    resumo_sha256,
+)
+from .parametros import TODOS_OS_CSV, RegrasBatimento
 from .regras import Decisao, Listas, decidir
 from .saidas import (
     COLUNAS_BAIXA,
@@ -43,7 +53,7 @@ from .tratamento import (
     tratar_max,
     tratar_vic,
 )
-from .valores import ler_data
+from .valores import ler_data, maiusculas
 
 log = logging.getLogger(__name__)
 NOME_RESUMO = "resumo.json"
@@ -88,7 +98,32 @@ def pasta_do_dia(ambiente: Ambiente, dia: date) -> Path:
     return ambiente.batimento_entrada / dia.isoformat()
 
 
+def na_pasta_do_cliente(ambiente: Ambiente, pasta: str) -> Ambiente:
+    """O ambiente do cliente com a pasta de entrada das regras; vazia, continua a do código dele.
+
+    Só vale uma pasta do próprio cliente ou liberada no servidor.
+    """
+    if not pasta:
+        return ambiente
+    escolhida, propria = normalizar(pasta), normalizar(str(ambiente.batimento_entrada))
+    if not escolhida.is_relative_to(propria):
+        if escolhida.is_relative_to(propria.parent):
+            raise ErroOperacao(
+                "PASTA_DE_OUTRO_CLIENTE",
+                f"Dentro de {propria.parent}, este cliente só pode usar a pasta {propria.name}.",
+            )
+        exigir_pasta_permitida([pasta], ambiente)
+        try:
+            existe = escolhida.is_dir()
+        except OSError:  # rede fora do ar ou acesso negado
+            existe = False
+        if not existe:  # criá-la esconderia um erro de digitação
+            raise ErroOperacao("PASTA_INACESSIVEL", "A pasta do cliente não existe ou não está acessível.")
+    return ambiente.model_copy(update={"batimento_entrada": Path(pasta)})
+
+
 def criar_pastas_entrada(ambiente: Ambiente, dia: date, regras: RegrasBatimento) -> Path:
+    ambiente = na_pasta_do_cliente(ambiente, regras.arquivos.pasta_cliente)
     raiz = pasta_do_dia(ambiente, dia)
     for nome in regras.pastas_entrada:
         (raiz / nome).mkdir(parents=True, exist_ok=True)
@@ -106,6 +141,7 @@ def executar_batimento(
     """`ambiente` precisa ser o do cliente (`Ambiente.do_cliente`)."""
     if dia > date.today():
         raise ErroOperacao("DIA_FUTURO", "O dia do batimento não pode ser futuro.")
+    ambiente = na_pasta_do_cliente(ambiente, regras.arquivos.pasta_cliente)
     saida = ambiente.batimento_saida
     destino = saida / dia.isoformat()
     if destino.exists() and not opcoes.refazer:
@@ -235,11 +271,11 @@ def _gerar(
     blacklist, dias_da_blacklist = (
         _ler_blacklist(ambiente, dia, regras) if regras.etapas.usar_blacklist else (None, 0)
     )
-    acordos = ler_documentos(achadas["acordos"], documento) if "acordos" in achadas else None
+    acordos = ler_listas(achadas["acordos"], documento) if "acordos" in achadas else None
     listas = Listas(
         padrao=blacklist.documentos[regras.listas.regra_padrao] if blacklist else frozenset(),
         sem_baixa=blacklist.documentos[regras.listas.regra_sem_baixa] if blacklist else frozenset(),
-        judiciais=ler_documentos(achadas["judicial"], documento) if "judicial" in achadas else frozenset(),
+        judiciais=ler_listas(achadas["judicial"], documento) if "judicial" in achadas else frozenset(),
         acordos=acordos or None,  # vazia é relatório que falhou: liberaria a devolução de quem está pagando
     )
     if "judicial" in achadas and not listas.judiciais:
@@ -249,11 +285,16 @@ def _gerar(
 
     gravador = Gravador(pasta, dia)
     avisar("Tratando os títulos do MAX.")
-    linhas_max = ler_linhas(
-        achadas["max"], regras.max, {c: regras.max.colunas_max.get(c, "") for c in COLUNAS_MAX}
+    repetidas: list[str] = []
+    linhas_max = ler_partes(
+        achadas["max"],
+        regras.max,
+        {c: regras.max.colunas_max.get(c, "") for c in COLUNAS_MAX},
+        lambda linha: (linha[M["PARCELA"]].strip(), maiusculas(linha[M["STATUS_TITULO"]])),
+        repetidas,
     )
-    next(linhas_max)
-    base_max = tratar_max(linhas_max, regras)
+    with _dizer_a_ordem(achadas["max"]):
+        base_max = tratar_max(linhas_max, regras)
     gravador.gravar("max_tratada", "max_tratada", COLUNAS_MAX, (t.linha for t in base_max.titulos), True)
     gravador.gravar(
         "inconsistencias",
@@ -264,16 +305,27 @@ def _gerar(
 
     avisar("Tratando a base do cliente. É a etapa mais demorada.")
     base_vic = BaseVic()
-    linhas_vic = ler_linhas(
-        achadas[nome_base], regras.base, {c: regras.base.colunas_base.get(c, "") for c in COLUNAS_BASE}
+    campos_da_chave = [V[c] for c in regras.chave.chave_campos]
+
+    def chave_da_base(linha: list[str]) -> tuple[str, str]:
+        partes = [linha[p].strip() for p in campos_da_chave]
+        chave = regras.chave.chave_separador.join(partes) if all(partes) else ""
+        return chave, maiusculas(linha[V["STATUS_TITULO"]])
+
+    linhas_vic = ler_partes(
+        achadas[nome_base],
+        regras.base,
+        {c: regras.base.colunas_base.get(c, "") for c in COLUNAS_BASE},
+        chave_da_base,
+        repetidas,
     )
-    next(linhas_vic)
-    gravador.gravar(
-        f"{nome_base}_tratada",
-        f"{nome_base}_tratada",
-        COLUNAS_VIC_TRATADA,
-        tratar_vic(linhas_vic, listas.sem_baixa, dia, base_vic, regras),
-    )
+    with _dizer_a_ordem(achadas[nome_base]):
+        gravador.gravar(
+            f"{nome_base}_tratada",
+            f"{nome_base}_tratada",
+            COLUNAS_VIC_TRATADA,
+            tratar_vic(linhas_vic, listas.sem_baixa, dia, base_vic, regras),
+        )
 
     avisar("Comparando a base do cliente com o MAX.")
     decisao = decidir(base_vic.abertas, base_vic.pagas, base_max, listas, dia, regras)
@@ -306,29 +358,72 @@ def _gerar(
             f"{sem_data} baixa(s) sem data de pagamento válida ficaram fora do arquivo. Pergunte ao cliente."
         )
     if opcoes.confirmar_data:
-        gravada = achadas[nome_base].data_do_arquivo
+        gravada = min(e.data_do_arquivo for e in achadas[nome_base])
         avisos.append(
             f"A data da base do cliente foi confirmada por quem pediu (gravada em {gravada:%d/%m/%Y})."
         )
-    entradas = {nome: {"arquivo": e.nome, "sha256": resumo_sha256(e.caminho)} for nome, e in achadas.items()}
+    avisos += repetidas
+    raiz = pasta_do_dia(ambiente, dia)
+    for nome, partes in achadas.items():
+        if len(partes) > 1 and regras.nomes_aceitos(nome) == TODOS_OS_CSV:
+            avisos.append(
+                f"Pasta {nome}: foram juntados {listar_nomes([p.nome for p in partes])}. Se é isso, diga "
+                "os nomes dos arquivos nas regras."
+            )
+        if outros := com_outro_nome(raiz / nome, regras.nomes_aceitos(nome)):
+            avisos.append(
+                f"Pasta {nome}: {listar_nomes(outros)} não foi usado, porque o nome não está nas regras."
+            )
+    entradas = {
+        nome if posicao == 1 else f"{nome} ({posicao})": {
+            "arquivo": e.nome,
+            "sha256": resumo_sha256(e.caminho),
+        }
+        for nome, partes in achadas.items()
+        for posicao, e in enumerate(partes, start=1)
+    }
     if blacklist:
         entradas |= {"blacklist": {"arquivo": blacklist.arquivo, "sha256": blacklist.sha256}}
     desligadas = [rotulo for etapa, rotulo in ETAPAS.items() if not getattr(regras.etapas, etapa)]
     return Resumo(dia.isoformat(), entradas, numeros, avisos, gravador.arquivos, desligadas=desligadas)
 
 
+@contextmanager
+def _dizer_a_ordem(partes: list[Entrada]) -> Iterator[None]:
+    """Com vários arquivos, o número do registro de um erro conta todos: diz em que ordem."""
+    try:
+        yield
+    except ErroOperacao as erro:
+        if len(partes) == 1 or erro.codigo.startswith("ENTRADA_"):
+            raise
+        nomes = listar_nomes([p.nome for p in partes])
+        raise ErroOperacao(
+            erro.codigo, f"{erro.mensagem} Os registros são contados em sequência em: {nomes}."
+        ) from None
+
+
 def _localizar_entradas(
     ambiente: Ambiente, dia: date, opcoes: Opcoes, regras: RegrasBatimento
-) -> dict[str, Entrada]:
+) -> dict[str, list[Entrada]]:
     raiz, limite = pasta_do_dia(ambiente, dia), ambiente.max_arquivo_bytes
     base = regras.base.pasta_base
     obrigatorias = [p for p in regras.pastas_entrada if p not in ("acordos", "blacklist")]
     achadas = {
         # A confirmação vale só para a base do cliente, a única que pode chegar sem data no nome.
-        nome: exigir(localizar(raiz / nome, dia, limite, opcoes.confirmar_data and nome == base), raiz / nome)
+        nome: exigir(
+            localizar(
+                raiz / nome, dia, limite, opcoes.confirmar_data and nome == base, regras.nomes_aceitos(nome)
+            ),
+            raiz / nome,
+            regras.nomes_aceitos(nome),
+        )
         for nome in obrigatorias
     }
-    acordos = localizar(raiz / "acordos", dia, limite) if regras.usa_acordos else None
+    acordos = (
+        localizar(raiz / "acordos", dia, limite, nomes=regras.nomes_aceitos("acordos"))
+        if regras.usa_acordos
+        else []
+    )
     return achadas | ({"acordos": acordos} if acordos else {})
 
 

@@ -7,9 +7,11 @@ import csv
 import hashlib
 import io
 import re
+import sys
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -17,11 +19,16 @@ from pathlib import Path
 
 from ..erros import ErroOperacao
 from ..parsers.texto import TAMANHO_MAXIMO_CELULA, LinhasJuntadas
-from .parametros import ArquivoCsv
+from .parametros import TODOS_OS_CSV, ArquivoCsv, aceita_nome
+from .tratamento import LINHAS_DO_EXCEL
 from .valores import digitos
 
 DATA_NO_NOME = re.compile(r"_([0-9]{2})_([0-9]{2})_([0-9]{2})(?![0-9])")
 BLOCO = 1024 * 1024
+EXTENSOES = (".csv", ".zip")
+DO_WINDOWS = ("thumbs.db", "desktop.ini")
+NOMES_NA_MENSAGEM = 5
+REPETICAO_ENTRE_PARTES = 0.01  # do menor arquivo; a base da VIC repete 0,005% dentro de um só
 
 
 @dataclass(frozen=True)
@@ -51,18 +58,33 @@ class Entrada:
         return datetime.fromtimestamp(self.caminho.stat().st_mtime).date()
 
 
-def _listar(pasta: Path, limite: int) -> list[Entrada]:
+def _na_pasta(pasta: Path) -> list[Path]:
     if not pasta.is_dir():
         return []
+    # "~$" é a marca do Excel para um arquivo aberto.
+    return [p for p in sorted(pasta.iterdir()) if p.is_file() and not p.name.startswith(("~$", "."))]
+
+
+def _listar(pasta: Path, limite: int, nomes: tuple[str, ...]) -> list[Entrada]:
     achadas = []
-    for caminho in sorted(pasta.iterdir()):
-        if caminho.suffix.lower() == ".csv" and caminho.is_file():
-            if caminho.stat().st_size > limite:
-                raise _invalida(caminho.name, "passa do limite de tamanho (INTEG_MAX_ARQUIVO_MB).")
-            achadas.append(Entrada(caminho))
-        elif caminho.suffix.lower() == ".zip" and caminho.is_file():
+    for caminho in _na_pasta(pasta):
+        extensao = caminho.suffix.lower()
+        if extensao not in EXTENSOES or not aceita_nome(caminho.name, nomes):
+            continue
+        if extensao == ".zip":
             achadas.append(Entrada(caminho, _csv_do_zip(caminho, limite)))
+            continue
+        if caminho.stat().st_size > limite:
+            raise _invalida(caminho.name, "passa do limite de tamanho (INTEG_MAX_ARQUIVO_MB).")
+        achadas.append(Entrada(caminho))
     return achadas
+
+
+def com_outro_nome(pasta: Path, nomes: tuple[str, ...]) -> list[str]:
+    """Os CSV e ZIP da pasta que não são usados porque o nome não está nas regras."""
+    return [
+        p.name for p in _na_pasta(pasta) if p.suffix.lower() in EXTENSOES and not aceita_nome(p.name, nomes)
+    ]
 
 
 def _csv_do_zip(caminho: Path, limite: int) -> str:
@@ -78,52 +100,105 @@ def _csv_do_zip(caminho: Path, limite: int) -> str:
     return internos[0].filename
 
 
-def localizar(pasta: Path, dia: date, limite: int, confirmar_data: bool = False) -> Entrada | None:
-    """O arquivo do dia. None se a pasta não tem nenhum; erro se só há de outro dia.
+def localizar(
+    pasta: Path, dia: date, limite: int, confirmar_data: bool = False, nomes: tuple[str, ...] = TODOS_OS_CSV
+) -> list[Entrada]:
+    """Os arquivos do dia com um dos `nomes`, sem as cópias iguais. Vazio se a pasta não tem nenhum.
 
     Vale a data do nome (_dd_mm_aa). Sem data no nome, vale a do arquivo, que `confirmar_data` dispensa.
+    Se são vários, são partes da mesma entrada: na dúvida sobre alguma, para.
     """
-    entradas = _listar(pasta, limite)
-    if not entradas:
-        return None
-    com_data = [e for e in entradas if e.data_no_nome is not None]
-    if com_data:
-        do_dia = [e for e in com_data if e.data_no_nome == dia]
-    else:
-        do_dia = [e for e in entradas if e.data_do_arquivo == dia or confirmar_data]
+    achadas = _listar(pasta, limite, nomes)
+    if not achadas:
+        if outros := [p.name for p in _na_pasta(pasta) if p.name.casefold() not in DO_WINDOWS]:
+            raise ErroOperacao(
+                "ENTRADA_COM_OUTRO_NOME",
+                f"Em {pasta.resolve()} há {listar_nomes(outros)}, mas nenhum arquivo com o nome das regras: "
+                f"{' ou '.join(nomes)}. Corrija o nome do arquivo ou as regras.",
+            )
+        return []
+
+    def vale(entrada: Entrada) -> bool:
+        if entrada.data_no_nome is not None:
+            return entrada.data_no_nome == dia
+        return entrada.data_do_arquivo == dia or confirmar_data
+
+    # De duas cópias iguais, fica a que vale para o dia e, depois, a que não está em ZIP.
+    entradas = _sem_copias(sorted(achadas, key=lambda e: (not vale(e), e.interno is not None, e.nome)))
+    datadas = [e for e in entradas if e.data_no_nome is not None]
+    do_dia = [e for e in datadas or entradas if vale(e)]
     if not do_dia:
         raise ErroOperacao(
             "ENTRADA_DE_OUTRO_DIA", f"A pasta '{pasta.name}' não tem arquivo de {dia:%d/%m/%Y}."
         )
-    soltos = [e for e in do_dia if e.interno is None]
-    pacotes = [e for e in do_dia if e.interno is not None]
-    # O CSV ao lado do ZIP de onde saiu é normal. Se forem diferentes, um deles é velho.
-    if len(soltos) > 1 or len(pacotes) > 1 or (soltos and pacotes and not _iguais(soltos[0], pacotes[0])):
+    if sobrando := [e.nome for e in entradas if e not in do_dia]:
+        raise ErroOperacao(
+            "ENTRADA_DE_OUTRO_DIA",
+            f"Na pasta '{pasta.name}', há arquivo que não é ou pode não ser de {dia:%d/%m/%Y}: "
+            f"{listar_nomes(sobrando)}. Retire o que não for do dia, ou acerte a data no nome (_dd_mm_aa).",
+        )
+    if not datadas and len({e.data_do_arquivo for e in do_dia}) > 1:  # a confirmação aceitaria uma sobra
+        raise ErroOperacao(
+            "ENTRADA_DE_OUTRO_DIA",
+            f"Os arquivos da pasta '{pasta.name}' foram gravados em dias diferentes: "
+            f"{listar_nomes([e.nome for e in do_dia])}. Deixe só os do batimento, ou ponha a data no nome "
+            "(_dd_mm_aa).",
+        )
+    # CSV e ZIP diferentes, ou o mesmo nome em dois ZIP, são um reenvio: um deles é velho.
+    internos = [e.interno for e in do_dia if e.interno is not None]
+    if (internos and len(internos) < len(do_dia)) or len(set(internos)) < len(internos):
         raise ErroOperacao(
             "ENTRADA_AMBIGUA",
             f"A pasta '{pasta.name}' tem arquivos diferentes para {dia:%d/%m/%Y}. Deixe só o certo.",
         )
-    return (soltos or pacotes)[0]
+    return sorted(do_dia, key=lambda e: e.nome)
 
 
-def _iguais(solto: Entrada, pacote: Entrada) -> bool:
-    with zipfile.ZipFile(pacote.caminho) as aberto:
-        interno = aberto.getinfo(pacote.interno or "")
-    if solto.caminho.stat().st_size != interno.file_size:
-        return False
+def listar_nomes(nomes: list[str]) -> str:
+    mostrados = ", ".join(nomes[:NOMES_NA_MENSAGEM])
+    resto = len(nomes) - NOMES_NA_MENSAGEM
+    return f"{mostrados} e mais {resto}" if resto > 0 else mostrados
+
+
+def _sem_copias(entradas: list[Entrada]) -> list[Entrada]:
+    unicas: list[Entrada] = []
+    for entrada in entradas:
+        if not any(_iguais(entrada, outra) for outra in unicas):
+            unicas.append(entrada)
+    return unicas
+
+
+def _iguais(uma: Entrada, outra: Entrada) -> bool:
+    return _tamanho_e_crc(uma)[0] == _tamanho_e_crc(outra)[0] and _crc(uma) == _crc(outra)
+
+
+def _tamanho_e_crc(entrada: Entrada) -> tuple[int, int | None]:
+    if entrada.interno is None:
+        return entrada.caminho.stat().st_size, None
+    with zipfile.ZipFile(entrada.caminho) as aberto:
+        interno = aberto.getinfo(entrada.interno)
+    return interno.file_size, interno.CRC
+
+
+def _crc(entrada: Entrada) -> int:
+    guardado = _tamanho_e_crc(entrada)[1]
+    if guardado is not None:
+        return guardado
     conta = 0
-    with solto.caminho.open("rb") as arquivo:
+    with entrada.caminho.open("rb") as arquivo:
         while bloco := arquivo.read(BLOCO):
             conta = zlib.crc32(bloco, conta)
-    return conta == interno.CRC
+    return conta
 
 
-def exigir(entrada: Entrada | None, pasta: Path) -> Entrada:
-    if entrada is None:
+def exigir(entradas: list[Entrada], pasta: Path, nomes: tuple[str, ...]) -> list[Entrada]:
+    if not entradas:
         raise ErroOperacao(
-            "ENTRADA_AUSENTE", f"Falta o arquivo da pasta '{pasta.name}'. Coloque-o em {pasta.resolve()}."
+            "ENTRADA_AUSENTE",
+            f"Falta o arquivo da pasta '{pasta.name}' ({' ou '.join(nomes)}). "
+            f"Coloque-o em {pasta.resolve()}.",
         )
-    return entrada
+    return entradas
 
 
 def resumo_sha256(caminho: Path) -> str:
@@ -193,6 +268,64 @@ def _posicoes(
         raise _invalida(nome, f"o cabeçalho mudou; tem {sobrando} coluna(s) que não estão nas regras.")
     posicoes = [cabecalho.index(c) if c else -1 for c in colunas.values()]
     return None if posicoes == list(range(len(cabecalho))) else posicoes
+
+
+def ler_partes(
+    entradas: list[Entrada],
+    layout: ArquivoCsv,
+    colunas: dict[str, str],
+    chave_e_situacao: Callable[[list[str]], tuple[str, str]],
+    avisos: list[str],
+) -> Iterator[list[str]]:
+    """As linhas de todos os arquivos, em sequência e sem os cabeçalhos.
+
+    Poucas chaves em dois arquivos são repetições comuns, que o tratamento registra: vai um aviso. Muitas, ou
+    uma com outra situação, param tudo: seria uma versão velha junto da nova, e não outra parte.
+    """
+    de_onde: dict[str, tuple[int, str]] = {}
+    tamanhos: list[int] = []
+    for posicao, entrada in enumerate(entradas):
+        linhas = ler_linhas(entrada, layout, colunas)
+        next(linhas)
+        if len(entradas) == 1:
+            yield from linhas
+            return
+        lidas, em_comum = 0, Counter()
+        for linha in linhas:
+            lidas += 1
+            chave, situacao = chave_e_situacao(linha)
+            if chave:
+                anterior, antes = de_onde.setdefault(chave, (posicao, sys.intern(situacao)))
+                if anterior != posicao:
+                    em_comum[anterior] += 1
+                    if antes != situacao:
+                        raise ErroOperacao(
+                            "ENTRADA_REPETIDA",
+                            f"{entradas[anterior].nome} e {entrada.nome} têm a mesma parcela com situações "
+                            f"diferentes (registro {lidas} do segundo). Se um deles é uma versão antiga, "
+                            "retire-o da pasta.",
+                        )
+            yield linha
+        for anterior, quantas in em_comum.items():
+            if quantas > min(lidas, tamanhos[anterior]) * REPETICAO_ENTRE_PARTES:
+                raise ErroOperacao(
+                    "ENTRADA_REPETIDA",
+                    f"{entradas[anterior].nome} e {entrada.nome} têm {quantas} parcela(s) em comum. Se um "
+                    "deles é uma versão antiga, retire-o da pasta.",
+                )
+            avisos.append(
+                f"{entradas[anterior].nome} e {entrada.nome} têm {quantas} parcela(s) em comum. Confira se "
+                "nenhum deles é uma versão antiga."
+            )
+        if lidas in (LINHAS_DO_EXCEL, LINHAS_DO_EXCEL - 1):
+            raise _invalida(entrada.nome, "parece ter sido cortado pelo Excel. Use o original.")
+        tamanhos.append(lidas)
+
+
+def ler_listas(entradas: list[Entrada], colunas: tuple[str, ...]) -> frozenset[str]:
+    """Os clientes de todas as listas. Se uma delas veio vazia, é relatório que falhou: não vale nenhuma."""
+    listas = [ler_documentos(e, colunas) for e in entradas]
+    return frozenset().union(*listas) if all(listas) else frozenset()
 
 
 def ler_documentos(entrada: Entrada, colunas: tuple[str, ...]) -> frozenset[str]:

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, contains_eager, joinedload
 from ..batimento.cadastro import clientes_com_regras, regras_publicadas
 from ..batimento.entradas import resumo_sha256
 from ..batimento.fila import enfileirar_batimento
-from ..batimento.rotina import Opcoes, criar_pastas_entrada, pasta_do_dia
+from ..batimento.rotina import Opcoes, criar_pastas_entrada, na_pasta_do_cliente, pasta_do_dia
 from ..cadastro import registrar_historico
 from ..captura import Recursos
 from ..erros import ErroOperacao
@@ -97,10 +97,13 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
                 consulta = consulta.where(IntegracaoCliente.codigo == cliente)
             pedidos = sessao.scalars(consulta).all()
             pastas, problema = (), ""
+            do_cliente = recursos.ambiente.do_cliente(cliente or "CÓDIGO")
             for c in clientes:
                 if c.codigo == cliente and c.id in com_regras:
                     try:
-                        pastas = regras_publicadas(sessao, c.id).regras.pastas_entrada
+                        regras = regras_publicadas(sessao, c.id).regras
+                        do_cliente = na_pasta_do_cliente(do_cliente, regras.arquivos.pasta_cliente)
+                        pastas = regras.pastas_entrada
                     except ErroOperacao as erro:
                         problema = erro.mensagem
         return pagina(
@@ -110,7 +113,7 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
             pedidos=pedidos,
             clientes=clientes,
             cliente=cliente,
-            entrada=pasta_do_dia(recursos.ambiente.do_cliente(cliente or "CÓDIGO"), escolhido).resolve(),
+            entrada=pasta_do_dia(do_cliente, escolhido).resolve(),
             pastas=pastas,
             problema=problema,
             com_regras=com_regras,

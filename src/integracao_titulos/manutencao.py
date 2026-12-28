@@ -180,8 +180,8 @@ def exigir_pasta_permitida(caminhos: Sequence[str], ambiente: Ambiente) -> None:
     # Um caminho relativo seria outro no agendador, que pode rodar em outra pasta.
     if not Path(caminhos[0].strip()).is_absolute():
         raise ErroOperacao("PASTA_RELATIVA", "Informe o caminho completo da pasta, com a unidade.")
-    raizes = [_normalizar(p) for p in ambiente.pastas_permitidas.split(";") if p.strip()]
-    if not all(any(_normalizar(c).is_relative_to(r) for r in raizes) for c in caminhos):
+    raizes = [normalizar(p) for p in ambiente.pastas_permitidas.split(";") if p.strip()]
+    if not all(any(normalizar(c).is_relative_to(r) for r in raizes) for c in caminhos):
         raise ErroOperacao(
             "PASTA_NAO_PERMITIDA",
             "Pasta não liberada para o painel. Inclua-a em INTEG_PASTAS_PERMITIDAS no servidor.",
@@ -193,7 +193,7 @@ def _sftp_permitidos(ambiente: Ambiente) -> set[str]:
     return {i if ":" in i else f"{i}:22" for i in itens}
 
 
-def _normalizar(caminho: str) -> Path:
+def normalizar(caminho: str) -> Path:
     # Só texto, sem acessar o disco: um caminho de rede não deve provocar conexão.
     return Path(os.path.normcase(os.path.abspath(caminho.strip())))
 

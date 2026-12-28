@@ -546,7 +546,7 @@ def test_zip_vale_como_csv(recursos, pastas):
     solto = pastas / "max" / f"MaxSmart_{SUFIXO}.csv"
     with zipfile.ZipFile(pastas / "max" / "MaxSmart.zip", "w") as pacote:
         pacote.write(solto, solto.name)
-    achada = localizar(pastas / "max", DIA, 10**9)
+    (achada,) = localizar(pastas / "max", DIA, 10**9)
     assert achada.interno is None  # com os dois, vale o CSV solto
     solto.unlink()
     assert rodar(recursos).numeros["inclusao"] == 2
@@ -562,9 +562,9 @@ def test_zip_estragado_ou_com_varios_csv(recursos, pastas):
     _falha(recursos, "ENTRADA_INVALIDA")
 
 
-def test_dois_arquivos_do_mesmo_dia(recursos, pastas):
-    gravar_csv(pastas / "max" / f"Outro_{SUFIXO}.csv", COLUNAS_MAX, [])
-    _falha(recursos, "ENTRADA_AMBIGUA")
+def test_parcela_em_dois_arquivos_do_mesmo_dia(recursos, pastas):
+    gravar_csv(pastas / "max" / f"Outro_{SUFIXO}.csv", COLUNAS_MAX, [maximo("90002-1", BRUNO)])
+    assert "Outro_" in _falha(recursos, "ENTRADA_REPETIDA")
 
 
 def test_lista_de_clientes_com_documento_quebrado(recursos, pastas):

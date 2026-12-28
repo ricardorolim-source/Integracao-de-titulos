@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..ambiente import Ambiente
 from ..batimento.cadastro import (
     RASCUNHO,
     Mudanca,
@@ -18,6 +19,7 @@ from ..batimento.cadastro import (
     conferir_com_arquivos,
     criar_rascunho,
     descartar_rascunho,
+    exigir_pasta_so_deste,
     gravar_secao,
     ler_conteudo,
     listar_versoes,
@@ -25,6 +27,7 @@ from ..batimento.cadastro import (
 )
 from ..batimento.colunas import COLUNAS_BASE, COLUNAS_MAX
 from ..batimento.parametros import RegrasBatimento, regras_da_vic
+from ..batimento.rotina import na_pasta_do_cliente
 from ..captura import Recursos
 from ..erros import ErroOperacao
 from ..modelos import IntegracaoCliente, IntegracaoRegrasBatimento, IntegracaoUsuario
@@ -35,6 +38,7 @@ from .seguranca import exigir_administrador
 MODELO_VIC, ATUAL = "vic", "atual"
 PROPRIOS = ("nome_nos_arquivos", "cnpj_credor", "observacao_contatos")  # não se copiam de outro cliente
 SECOES = {
+    "arquivos": "Arquivos de entrada",
     "base": "Arquivo da base do cliente",
     "max": "Relatório do MAX",
     "listas": "Listas de clientes",
@@ -45,6 +49,11 @@ SECOES = {
     "empreendimentos": "Empreendimentos",
     "limites": "Limites de segurança",
 }
+NOTA_ARQUIVOS = (
+    "Pasta deste cliente, se o campo ficar vazio: {pasta}. Dentro dela, cada dia tem a sua pasta "
+    "(AAAA-MM-DD), com uma para cada tipo de arquivo. Nos nomes, o asterisco vale por qualquer texto e "
+    "maiúsculas não importam. O nome da planilha da blacklist fica em Listas de clientes."
+)
 NOTAS = {
     "base": f"Colunas que o sistema conhece: {', '.join(COLUNAS_BASE)}.",
     "max": f"Colunas que o sistema conhece: {', '.join(COLUNAS_MAX)}.",
@@ -81,6 +90,13 @@ def _valores(secao: dict[str, Any]) -> list[Valor]:
         else:
             prontos.append(Valor(rotulo, _texto(valor)))
     return prontos
+
+
+def _secoes(conteudo: dict[str, Any], pasta_padrao: str) -> list[tuple[str, str, list[Valor]]]:
+    arquivos = conteudo.get("arquivos", {})
+    if not arquivos.get("pasta_cliente"):
+        conteudo = conteudo | {"arquivos": arquivos | {"pasta_cliente": f"{pasta_padrao} (padrão)"}}
+    return [(nome, titulo, _valores(conteudo.get(nome, {}))) for nome, titulo in SECOES.items()]
 
 
 def _frase(mudanca: Mudanca) -> str:
@@ -121,6 +137,9 @@ def _exigir_rascunho(sessao: Session, cliente_id: int) -> IntegracaoRegrasBatime
 
 
 def _rotas_versoes(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # noqa: ANN001
+    def pasta_padrao(cliente: IntegracaoCliente) -> str:
+        return str(recursos.ambiente.do_cliente(cliente.codigo).batimento_entrada.resolve())
+
     @rotas.get("")
     def ver(request: Request, cliente_id: int, usuario: Administrador) -> Response:
         """O rascunho, se houver; senão, a versão publicada."""
@@ -153,9 +172,7 @@ def _rotas_versoes(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # noq
             usuario=usuario,
             cliente=cliente,
             rascunho=rascunho,
-            secoes=[(nome, titulo, _valores(atual.get(nome, {}))) for nome, titulo in SECOES.items()]
-            if atual
-            else [],
+            secoes=_secoes(atual, pasta_padrao(cliente)) if atual else [],
             mudancas=mudancas,
             problemas_regras=problemas,
             conferidos=conferidos,
@@ -177,13 +194,21 @@ def _rotas_versoes(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # noq
             usuario=usuario,
             cliente=cliente,
             registro=registro,
-            secoes=[(nome, titulo, _valores(conteudo.get(nome, {}))) for nome, titulo in SECOES.items()],
+            secoes=_secoes(conteudo, pasta_padrao(cliente)),
         )
 
 
 def _rotas_rascunho(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # noqa: ANN001
     def voltar(cliente_id: int) -> str:
         return f"/cadastros/clientes/{cliente_id}/batimento"
+
+    def ambiente_do(sessao: Session, cliente_id: int) -> Ambiente:
+        return recursos.ambiente.do_cliente(obter(sessao, IntegracaoCliente, cliente_id).codigo)
+
+    def conferir_pasta(sessao: Session, cliente_id: int) -> None:
+        arquivos = ler_conteudo(_exigir_rascunho(sessao, cliente_id))["arquivos"]
+        na_pasta_do_cliente(ambiente_do(sessao, cliente_id), arquivos["pasta_cliente"])
+        exigir_pasta_so_deste(sessao, cliente_id, arquivos["pasta_cliente"])
 
     @rotas.post("/rascunho")
     def iniciar(
@@ -209,7 +234,10 @@ def _rotas_rascunho(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # no
                 conteudo = ler_conteudo(versoes[0])
                 nome = f"{obter(sessao, IntegracaoCliente, dono).codigo} v{versoes[0].versao}"
             if origem != ATUAL:
-                conteudo |= {"saida": conteudo["saida"] | dict.fromkeys(PROPRIOS, "")}
+                conteudo |= {
+                    "saida": conteudo["saida"] | dict.fromkeys(PROPRIOS, ""),
+                    "arquivos": conteudo["arquivos"] | {"pasta_cliente": ""},
+                }
             criar_rascunho(sessao, cliente_id, conteudo, usuario.login, nome)
         return redirecionar(f"{voltar(cliente_id)}/secoes/{secao}" if secao else voltar(cliente_id))
 
@@ -222,6 +250,11 @@ def _rotas_rascunho(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # no
         revisao: int,
         erros: list[str],
     ) -> Response:
+        nota = NOTAS.get(secao, "")
+        if secao == "arquivos":
+            with recursos.sessoes() as sessao:
+                pasta = ambiente_do(sessao, cliente_id).batimento_entrada.resolve()
+            nota = NOTA_ARQUIVOS.format(pasta=pasta)
         return pagina(
             request,
             "cad_formulario.html",
@@ -232,7 +265,7 @@ def _rotas_rascunho(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # no
             entradas=montar(_modelo(secao), dados),
             erros=erros,
             ocultos={"revisao": revisao},
-            nota=NOTAS.get(secao, ""),
+            nota=nota,
         )
 
     @rotas.get("/secoes/{secao}")
@@ -259,6 +292,9 @@ def _rotas_rascunho(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # no
             with recursos.sessoes.begin() as sessao:
                 rascunho = _exigir_rascunho(sessao, cliente_id)
                 gravar_secao(sessao, rascunho, revisao, secao, dados, usuario.login)
+                if secao == "arquivos":
+                    sessao.expire_all()
+                    conferir_pasta(sessao, cliente_id)
 
         if erros := tentar(salvar):
             return tela_secao(request, usuario, cliente_id, secao, dados, revisao, erros)
@@ -268,6 +304,7 @@ def _rotas_rascunho(rotas: APIRouter, recursos: Recursos, pagina) -> None:  # no
     def publicar(cliente_id: int, usuario: Administrador, revisao: Annotated[int, Form()]) -> Response:
         def gravar_versao() -> None:
             with recursos.sessoes.begin() as sessao:
+                conferir_pasta(sessao, cliente_id)
                 publicar_rascunho(sessao, _exigir_rascunho(sessao, cliente_id), revisao, usuario.login)
 
         if erros := tentar(gravar_versao):

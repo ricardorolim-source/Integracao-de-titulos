@@ -5,7 +5,10 @@ Tudo aqui é valor. Uma regra com lógica diferente precisa ser programada antes
 
 import csv
 import re
+from datetime import date
+from fnmatch import fnmatchcase
 from importlib.resources import files
+from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, field_validator, model_validator
@@ -18,6 +21,7 @@ Texto = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Colunas = dict[str, Texto]
 PASTAS_FIXAS = ("max", "judicial", "acordos", "blacklist")
 PASTAS_DE_SAIDA = ("inclusao", "baixa", "devolucao", "contatos", "inconsistencias")
+TODOS_OS_CSV = ("*.csv", "*.zip")
 OBRIGATORIAS_BASE = (
     "CPFCNPJ_CLIENTE",
     "NOME_RAZAO_SOCIAL",
@@ -50,6 +54,50 @@ def _sem_repetir(itens: tuple[str, ...]) -> tuple[str, ...]:
     if len(set(itens)) != len(itens):
         raise ValueError("há um valor repetido")
     return itens
+
+
+def aceita_nome(nome: str, mascaras: tuple[str, ...]) -> bool:
+    """Só * e ? são coringas: colchetes valem como texto. Maiúsculas não importam."""
+    return any(fnmatchcase(nome.casefold(), m.casefold().replace("[", "[[]")) for m in mascaras)
+
+
+Nomes = Annotated[tuple[Texto, ...], Field(min_length=1, max_length=20)]
+
+
+class ArquivosEntrada(Modelo):
+    """Onde ficam e como se chamam os arquivos recebidos.
+
+    Os valores iniciais são o comportamento das versões publicadas antes destes parâmetros.
+    """
+
+    pasta_cliente: str = Field(default="", max_length=400)  # vazia: a do código do cliente, em input
+    arquivos_base: Nomes = TODOS_OS_CSV
+    arquivos_max: Nomes = TODOS_OS_CSV
+    arquivos_judicial: Nomes = TODOS_OS_CSV
+    arquivos_acordos: Nomes = TODOS_OS_CSV
+
+    @field_validator("pasta_cliente")
+    @classmethod
+    def _pasta(cls, pasta: str) -> str:
+        pasta = pasta.strip().strip('"').strip()
+        if not pasta:
+            return ""
+        # Uma pasta relativa seria outra no agendador, que pode rodar em outro lugar.
+        if not Path(pasta).is_absolute():
+            raise ValueError("informe o caminho completo da pasta, com a unidade")
+        try:
+            date.fromisoformat(Path(pasta).name)
+        except ValueError:
+            return pasta
+        raise ValueError("informe a pasta do cliente, sem a do dia: o sistema acrescenta a data")
+
+    @field_validator("arquivos_base", "arquivos_max", "arquivos_judicial", "arquivos_acordos")
+    @classmethod
+    def _nomes(cls, nomes: tuple[str, ...]) -> tuple[str, ...]:
+        for nome in nomes:
+            if re.search(r'[\\/:"<>|]', nome) or not nome.casefold().endswith((".csv", ".zip", "*")):
+                raise ValueError("use só o nome do arquivo, terminado em .csv, .zip ou *")
+        return _sem_repetir(nomes)
 
 
 class ArquivoCsv(Modelo):
@@ -205,6 +253,7 @@ class Limites(Modelo):
 
 
 class RegrasBatimento(Modelo):
+    arquivos: ArquivosEntrada = Field(default_factory=ArquivosEntrada)
     base: ArquivoBase
     max: ArquivoMax
     listas: ListasClientes
@@ -239,6 +288,11 @@ class RegrasBatimento(Modelo):
             "blacklist": self.etapas.usar_blacklist,
         }
         return (self.base.pasta_base, *(p for p in PASTAS_FIXAS if usadas[p]))
+
+    def nomes_aceitos(self, pasta: str) -> tuple[str, ...]:
+        """Os nomes de arquivo de uma pasta de CSV. A blacklist tem o seu em `listas`."""
+        campo = "base" if pasta == self.base.pasta_base else pasta
+        return getattr(self.arquivos, f"arquivos_{campo}")
 
     @property
     def usa_acordos(self) -> bool:

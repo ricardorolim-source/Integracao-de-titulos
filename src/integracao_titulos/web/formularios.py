@@ -123,6 +123,11 @@ ROTULOS = {
     "vigencia_fim": "Vale até",
     "vigencia_inicio": "Vale a partir de",
     # Regras do batimento
+    "pasta_cliente": "Pasta do cliente",
+    "arquivos_base": "Arquivo da base do cliente",
+    "arquivos_max": "Relatório do MAX",
+    "arquivos_judicial": "Lista de clientes judiciais",
+    "arquivos_acordos": "Lista de clientes com acordo",
     "pasta_base": "Pasta da base do cliente",
     "formato_data": "Ordem da data",
     "formato_valor": "O que separa os centavos",
@@ -182,6 +187,11 @@ AJUDAS = {
     "varios": "O primeiro só é usado se tudo no campo for endereço de e-mail.",
     "valor_regra": "Exemplo: SEM BAIXA. Maiúsculas não importam.",
     # Regras do batimento
+    "pasta_cliente": "Caminho completo, sem a pasta do dia. Vazio, usa a pasta indicada acima.",
+    "arquivos_base": "Um nome por linha. Exemplo: *candiotto*. Se vierem vários, são juntados.",
+    "arquivos_max": "Exemplo: MaxSmart*. Se vierem vários do dia, são juntados.",
+    "arquivos_judicial": "Exemplo: ClientesJudiciais*. Se vierem vários do dia, são juntados.",
+    "arquivos_acordos": "Exemplo: Acordos*. Se vierem vários do dia, são juntados.",
     "pasta_base": "Nome da pasta dentro de input, no cliente e no dia. Também dá nome à base tratada.",
     "formato_data": "Datas como 2026-12-23 são sempre aceitas.",
     "aceitar_outras_colunas": "Desmarcado, o batimento para se o arquivo tiver coluna nova.",

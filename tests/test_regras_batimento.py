@@ -368,7 +368,7 @@ def test_comparar_mostra_so_o_que_mudou():
 
 def test_conferencia_usa_os_ultimos_arquivos_sem_mostrar_dados(recursos, pastas):
     ambiente = do_cliente(recursos)
-    base, do_max = conferir_com_arquivos(ambiente, regras_da_vic())
+    base, do_max, *_ = conferir_com_arquivos(ambiente, regras_da_vic())
     assert base[1] and "205 primeiras linhas" in base[2]
     assert do_max[1] and "1 com parcela fora do formato" in do_max[2]  # uma só não é erro das regras
     ruins = mudar(
@@ -376,7 +376,7 @@ def test_conferencia_usa_os_ultimos_arquivos_sem_mostrar_dados(recursos, pastas)
         cobranca={"situacoes_aberto": ["X"], "situacoes_pago": ["Y"], "tipos_cobrados": ["Z"]},
         max={"colunas_max": regras_da_vic().max.colunas_max | {"PARCELA": "TITULO"}},
     )
-    base, do_max = conferir_com_arquivos(ambiente, ruins)
+    base, do_max, *_ = conferir_com_arquivos(ambiente, ruins)
     assert not base[1] and base[2].count("205") == 4 and "204 com valor" in base[2]
     assert not do_max[1] and "TITULO" in do_max[2]
     vazio = recursos.ambiente.do_cliente("sem-nada")
@@ -399,7 +399,7 @@ BASE = "/cadastros/clientes/1/batimento"
 
 def test_cada_parte_tem_o_seu_botao_de_alterar(abrir):
     nav = abrir()
-    assert nav.http.get(BASE).text.count('name="secao"') == 9
+    assert nav.http.get(BASE).text.count('name="secao"') == 10
     assert nav.http.post(f"{BASE}/rascunho", data={"origem": "atual", "secao": "nada"}).status_code == 404
     dados = {"origem": "atual", "secao": "cobranca"}
     resposta = nav.http.post(f"{BASE}/rascunho", data=dados, follow_redirects=False)
@@ -407,7 +407,7 @@ def test_cada_parte_tem_o_seu_botao_de_alterar(abrir):
     nav.salvar(f"{BASE}/secoes/cobranca", dias_incluir="121")
     com_rascunho = nav.http.get(BASE).text
     assert "→ 121" in com_rascunho and f'action="{BASE}/publicar"' in com_rascunho
-    assert com_rascunho.count(f'href="{BASE}/secoes/') == 9
+    assert com_rascunho.count(f'href="{BASE}/secoes/') == 10
 
 
 def test_alterar_conferir_e_publicar_pela_tela(abrir, recursos, pastas):

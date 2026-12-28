@@ -2,7 +2,7 @@
 
 import json
 import secrets
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
@@ -18,11 +18,12 @@ from sqlalchemy.schema import CreateIndex, CreateTable
 from ..ambiente import Ambiente
 from ..cadastro import registrar_historico
 from ..erros import ErroOperacao
+from ..manutencao import normalizar
 from ..modelos import IntegracaoBatimento, IntegracaoRegrasBatimento, agora
 from .colunas import COLUNAS_BASE, COLUNAS_MAX, M, V
-from .entradas import Entrada, ler_linhas, localizar
-from .parametros import ArquivoCsv, RegrasBatimento, regras_da_vic
-from .rotina import dias_com_entrada
+from .entradas import Entrada, ler_documentos, ler_linhas, localizar
+from .parametros import ArquivoCsv, ArquivosEntrada, RegrasBatimento, regras_da_vic
+from .rotina import dias_com_entrada, na_pasta_do_cliente
 from .valores import ler_data, ler_valor, maiusculas, tipo_parcela
 
 RASCUNHO = 0
@@ -107,8 +108,22 @@ def regras_publicadas(sessao: Session, cliente_id: int) -> RegrasPublicadas:
         ) from None
 
 
+def exigir_pasta_so_deste(sessao: Session, cliente_id: int, pasta: str) -> None:
+    """Dois clientes na mesma pasta fariam o batimento de um com os arquivos do outro."""
+    if not pasta:
+        return
+    minha = normalizar(pasta)
+    for outro in clientes_com_regras(sessao) - {cliente_id}:
+        dele = ler_conteudo(listar_versoes(sessao, outro)[0])["arquivos"]["pasta_cliente"]
+        if dele and (minha.is_relative_to(normalizar(dele)) or normalizar(dele).is_relative_to(minha)):
+            raise ErroOperacao(
+                "PASTA_DE_OUTRO_CLIENTE", "Esta pasta já é usada nas regras de outro cliente. Escolha outra."
+            )
+
+
 def ler_conteudo(registro: IntegracaoRegrasBatimento) -> dict[str, Any]:
-    return json.loads(registro.conteudo_json)
+    """O que foi gravado. Uma versão anterior aos nomes de arquivo mostra os que já valiam."""
+    return {"arquivos": ArquivosEntrada().model_dump(mode="json")} | json.loads(registro.conteudo_json)
 
 
 # --- Rascunho e publicação ---------------------------------------------------------------------
@@ -259,50 +274,66 @@ def conferir_com_arquivos(ambiente: Ambiente, regras: RegrasBatimento) -> list[t
 
     `ambiente` precisa ser o do cliente.
     """
+    try:
+        ambiente = na_pasta_do_cliente(ambiente, regras.arquivos.pasta_cliente)
+    except ErroOperacao as erro:
+        return [("Pasta do cliente", False, erro.mensagem)]
+    colunas_base = {c: regras.base.colunas_base.get(c, "") for c in COLUNAS_BASE}
+    colunas_max = {c: regras.max.colunas_max.get(c, "") for c in COLUNAS_MAX}
+    leituras = {
+        regras.base.pasta_base: lambda e: _conferir_csv(e, regras, regras.base, colunas_base, _contar_base),
+        "max": lambda e: _conferir_csv(e, regras, regras.max, colunas_max, _contar_max),
+        "judicial": lambda e: _conferir_lista(e, regras),
+        "acordos": lambda e: _conferir_lista(e, regras),
+    }
     return [
-        _conferir_arquivo(ambiente, regras, pasta, layout, colunas, contar)
-        for pasta, layout, colunas, contar in (
-            (
-                regras.base.pasta_base,
-                regras.base,
-                {c: regras.base.colunas_base.get(c, "") for c in COLUNAS_BASE},
-                _contar_base,
-            ),
-            ("max", regras.max, {c: regras.max.colunas_max.get(c, "") for c in COLUNAS_MAX}, _contar_max),
-        )
+        _conferir_pasta(ambiente, regras, pasta, ler)
+        for pasta, ler in leituras.items()
+        if pasta in regras.pastas_entrada
     ]
 
 
-def _conferir_arquivo(
-    ambiente: Ambiente,
-    regras: RegrasBatimento,
-    pasta: str,
-    layout: ArquivoCsv,
-    colunas: dict[str, str],
-    contar,  # noqa: ANN001
+def _conferir_pasta(
+    ambiente: Ambiente, regras: RegrasBatimento, pasta: str, ler: Callable[[Entrada], tuple[bool, str]]
 ) -> tuple[str, bool, str]:
     try:
-        entrada = _mais_recente(ambiente, pasta)
-        if entrada is None:
+        entradas = _mais_recentes(ambiente, pasta, regras.nomes_aceitos(pasta))
+        if not entradas:
             return pasta, True, "Ainda não há arquivo recebido para conferir."
-        with closing(ler_linhas(entrada, layout, colunas)) as linhas:
-            next(linhas)
-            lidas, problemas = contar(islice(linhas, LINHAS_CONFERIDAS), regras)
+        resultados = [ler(e) for e in entradas]
     except ErroOperacao as erro:
         return pasta, False, erro.mensagem
     except OSError as erro:
         return pasta, False, f"Não foi possível ler o arquivo ({type(erro).__name__})."
+    return pasta, all(certo for certo, _ in resultados), " ".join(texto for _, texto in resultados)
+
+
+def _conferir_csv(
+    entrada: Entrada,
+    regras: RegrasBatimento,
+    layout: ArquivoCsv,
+    colunas: dict[str, str],
+    contar,  # noqa: ANN001
+) -> tuple[bool, str]:
+    with closing(ler_linhas(entrada, layout, colunas)) as linhas:
+        next(linhas)
+        lidas, problemas = contar(islice(linhas, LINHAS_CONFERIDAS), regras)
     achados = "; ".join(f"{quantas} {texto}" for texto, quantas in problemas.items() if quantas)
     texto = f"{entrada.nome}: cabeçalho certo; {lidas} primeiras linhas lidas"
     certo = lidas > 0 and max(problemas.values()) <= lidas * TOLERANCIA
-    return pasta, certo, f"{texto}; {achados}." if achados else f"{texto} sem problema."
+    return certo, f"{texto}; {achados}." if achados else f"{texto} sem problema."
 
 
-def _mais_recente(ambiente: Ambiente, pasta: str) -> Entrada | None:
+def _conferir_lista(entrada: Entrada, regras: RegrasBatimento) -> tuple[bool, str]:
+    clientes = len(ler_documentos(entrada, regras.listas.colunas_documento))
+    return clientes > 0, f"{entrada.nome}: {clientes} cliente(s)."
+
+
+def _mais_recentes(ambiente: Ambiente, pasta: str, nomes: tuple[str, ...]) -> list[Entrada]:
     for dia, raiz in dias_com_entrada(ambiente, date.today()):
-        if achada := localizar(raiz / pasta, dia, ambiente.max_arquivo_bytes, confirmar_data=True):
-            return achada
-    return None
+        if achadas := localizar(raiz / pasta, dia, ambiente.max_arquivo_bytes, True, nomes):
+            return achadas
+    return []
 
 
 def _contar_base(linhas: Iterator[list[str]], regras: RegrasBatimento) -> tuple[int, dict[str, int]]:

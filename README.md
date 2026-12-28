@@ -132,6 +132,7 @@ ligado) ou `integracao batimento CODIGO --data AAAA-MM-DD`.
 
 Ficam em **Cadastros**, no cliente, em **Regras do batimento**. Só o administrador as altera:
 
+- pasta do cliente e nomes dos arquivos: base, MAX, judiciais e acordos;
 - arquivo da base e relatório do MAX: qual coluna é qual, separador, codificação e formatos de data e valor;
 - listas: colunas de CPF/CNPJ e planilha, aba e regras da blacklist;
 - situações em aberto e pagas, tipos cobrados e prazos;
@@ -152,7 +153,8 @@ Liquidado com Acordo para todos os clientes.
 
 #### Pastas
 
-Os arquivos de cada dia ficam em `input/CODIGO/AAAA-MM-DD/`. O botão **Criar as pastas do dia**, na tela Batimento,
+Os arquivos de cada dia ficam em `input/CODIGO/AAAA-MM-DD/`. Outra **Pasta do cliente**, nas regras, troca o
+`input/CODIGO`: ela precisa existir e estar em `INTEG_PASTAS_PERMITIDAS`; a pasta do dia continua dentro dela. O botão **Criar as pastas do dia**, na tela Batimento,
 prepara as pastas. Ao atualizar uma instalação em que elas ainda não eram separadas por data, mova o conteúdo de
 `input/CODIGO` para a pasta do dia dele. Os nomes abaixo são os da VIC.
 
@@ -163,6 +165,16 @@ prepara as pastas. Ao atualizar uma instalação em que elas ainda não eram sep
 | `judicial` | `ClientesJudiciais_dd_mm_aa.csv` ou o ZIP | O que tem a data do dia no nome |
 | `acordos` | CSV com a coluna `CPF_CNPJ` e a data no nome | O do dia. **Sem ele, ou vazio, a devolução não é gerada** |
 | `blacklist` | `Blacklist_VIC_AAAA-MM-DD.xlsx` | A de data mais nova no nome. Sem nenhuma na pasta do dia, vale a do dia anterior mais próximo que tiver |
+
+Os nomes vêm das regras e aceitam `*`, como `MaxSmart*`; sem mudar nada, vale qualquer CSV ou ZIP. No ZIP, vale o nome
+do próprio ZIP. Se mais de um arquivo do dia servir, eles são lidos como partes da mesma entrada:
+
+- cópias iguais contam uma vez só, como o CSV ao lado do ZIP de onde saiu;
+- CSV e ZIP diferentes, mais de 1% das parcelas em dois arquivos, uma parcela com situações diferentes ou um arquivo que não é ou
+  pode não ser do dia param o batimento;
+- um CSV ou ZIP com nome fora das regras não é usado, e o resultado avisa.
+
+Na blacklist, o `*` não junta: vale a planilha mais nova.
 
 A base da VIC tem cerca de 450 MB: ajuste `INTEG_MAX_ARQUIVO_MB` (por exemplo, `1000`).
 
