@@ -24,6 +24,7 @@ from .valores import FormatoData, FormatoValor, maiusculas, sem_acento, tipo_par
 Colunas = dict[str, Texto]
 PASTAS_FIXAS = ("max", "judicial", "acordos", "blacklist")
 PASTAS_DE_SAIDA = ("inclusao", "baixa", "devolucao", "contatos", "inconsistencias")
+VENCIMENTO = "VENCIMENTO"
 TODOS_OS_CSV = ("*.csv", "*.zip")
 OBRIGATORIAS_BASE = (
     "CPFCNPJ_CLIENTE",
@@ -202,6 +203,29 @@ class Cobranca(Modelo):
     conta_atraso: Literal["por_cliente", "por_parcela"] = "por_cliente"
     so_vencidas: bool = False
     acordo_conta_atraso: bool = False
+    aging_inclusao: bool = True
+    aging_devolucao: bool = True
+    aging_desde: Texto = VENCIMENTO
+    sem_data_aging: Literal["reter", "vencimento", "parar"] = "reter"
+    texto_sem_aging: Texto = "data do aging vazia ou inválida;"
+    faixas_aging: dict[str, NomeCurto] = {}
+    faixa_conta: Literal["maior_do_cliente", "da_parcela"] = "maior_do_cliente"
+
+    @field_validator("aging_desde")
+    @classmethod
+    def _desde(cls, coluna: str) -> str:
+        return da_base((maiusculas(coluna),))[0]
+
+    @field_validator("faixas_aging")
+    @classmethod
+    def _faixas(cls, faixas: dict[str, str]) -> dict[str, str]:
+        """Em ordem de dias, para a última que servir ser a certa."""
+        if errado := [d for d in faixas if not re.fullmatch(r"[0-9]{1,5}", d)]:
+            raise ValueError(f"o começo da faixa precisa ser um número de dias, e não {', '.join(errado)}")
+        prontas = {str(int(dias)): nome for dias, nome in faixas.items()}
+        if len(prontas) != len(faixas):
+            raise ValueError("há duas faixas com o mesmo começo")
+        return dict(sorted(prontas.items(), key=lambda faixa: int(faixa[0])))
 
     @field_validator("situacoes_aberto", "situacoes_pago")
     @classmethod
@@ -217,12 +241,25 @@ class Cobranca(Modelo):
     def _coerente(self) -> "Cobranca":
         if set(self.situacoes_aberto) & set(self.situacoes_pago):
             raise ValueError("a mesma situação não pode ser em aberto e paga")
-        if self.dias_devolver >= self.dias_incluir:
+        if self.aging_inclusao and self.aging_devolucao and self.dias_devolver >= self.dias_incluir:
             raise ValueError(
                 "os dias para devolver precisam ser menos que os dias para incluir; "
                 "senão a parcela entraria e seria devolvida em seguida"
             )
+        # As parcelas recentes do cliente entram junto da antiga: contada cada uma, há faixa desde o zero.
+        recentes_entram = self.conta_atraso == "por_cliente" and self.faixa_conta == "da_parcela"
+        menor = self.dias_incluir if self.aging_inclusao and not recentes_entram else 0
+        if self.faixas_aging and int(next(iter(self.faixas_aging))) > menor:
+            raise ValueError(f"a primeira faixa precisa começar em {menor} dia(s) ou menos")
         return self
+
+    @property
+    def usa_aging(self) -> bool:
+        return self.aging_inclusao or self.aging_devolucao or bool(self.faixas_aging)
+
+    def faixa(self, dias: int) -> str:
+        """O nome da campanha para esse atraso. A data ainda por vir conta como nenhum dia."""
+        return [nome for inicio, nome in self.faixas_aging.items() if int(inicio) <= max(dias, 0)][-1]
 
 
 class Chave(Modelo):
@@ -331,6 +368,15 @@ class RegrasBatimento(Modelo):
             problemas.append(f"a chave usa {', '.join(faltando)}, que não está nas colunas da base")
         if faltando := [c for c in self.problemas.colunas_exigidas if c not in colunas]:
             problemas.append(f"a base não tem {', '.join(faltando)}: sem ela, todas as linhas sairiam")
+        cobranca = self.cobranca
+        if cobranca.usa_aging and cobranca.aging_desde not in colunas:
+            problemas.append(f"o aging conta desde {cobranca.aging_desde}, que não está nas colunas da base")
+        inclui_e_devolve = self.etapas.inclusao and self.etapas.devolucao
+        if inclui_e_devolve and cobranca.aging_devolucao and not cobranca.aging_inclusao:
+            problemas.append(
+                "com aging só na devolução, a parcela recente entraria e seria devolvida em seguida: use o "
+                "aging também na inclusão ou não gere a inclusão"
+            )
         for arquivo, rotulo in (("inclusao", "inclusão"), ("baixa", "baixa")):
             usadas = {*getattr(self.conteudo, f"colunas_{arquivo}").values()}
             if arquivo == "baixa" and self.conteudo.baixa_sem_data == "reter":
@@ -340,10 +386,13 @@ class RegrasBatimento(Modelo):
                 problemas.append(f"a {rotulo} precisa de {', '.join(faltando)} nas colunas da base")
         if self.base.pasta_base.casefold() in {p.casefold() for p in self.arquivos.pastas.values()}:
             problemas.append("a pasta da base não pode ser a mesma de outro arquivo")
-        gerados = self.gerados.todos_os_caminhos(self.saida.nome_nos_arquivos, self.base.pasta_base)
+        gerados = self.gerados.todos_os_caminhos(
+            self.saida.nome_nos_arquivos, self.base.pasta_base, tuple(cobranca.faixas_aging.values())
+        )
         if len({c.casefold() for c in gerados}) != len(gerados):
             problemas.append(
-                "dois arquivos gerados teriam o mesmo nome; se o judicial sai separado, use {campanha}"
+                "dois arquivos gerados teriam o mesmo nome; se o judicial ou as faixas de aging saem "
+                "separados, use {campanha}, com um texto para cada um"
             )
         if "TIPO_PARCELA" in colunas and not self.cobranca.tipos_cobrados:
             problemas.append("diga quais tipos de parcela são cobrados")

@@ -424,7 +424,7 @@ def test_alterar_conferir_e_publicar_pela_tela(abrir, recursos, pastas):
     nav.salvar(f"{BASE}/secoes/cobranca", dias_incluir="121")
     nav.salvar(f"{BASE}/secoes/limites", variacao_da_base="2,5")
     pagina = nav.http.get(BASE).text
-    assert "Dias de atraso para incluir: 91 → 121" in pagina and ": 1 → 2,5" in pagina
+    assert "Aging para incluir (dias): 91 → 121" in pagina and ": 1 → 2,5" in pagina
     assert "205 primeiras linhas" in pagina
     with recursos.sessoes() as sessao:  # até publicar, vale a versão 1
         assert regras_publicadas(sessao, 1).regras == regras_da_vic()

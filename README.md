@@ -135,7 +135,9 @@ Ficam em **Cadastros**, no cliente, em **Regras do batimento**. Só o administra
 - pasta do cliente e nomes dos arquivos: base, MAX, judiciais e acordos;
 - arquivo da base e relatório do MAX: qual coluna é qual, separador, codificação e formatos de data e valor;
 - listas: colunas de CPF/CNPJ e planilha, aba e regras da blacklist;
-- situações em aberto e pagas, tipos cobrados e prazos;
+- situações em aberto e pagas e tipos cobrados;
+- aging: dias para incluir e devolver, ligado ou não em cada um, a data de início e as campanhas da inclusão por
+  faixa de dias;
 - chave da parcela, que precisa ser igual à do MAX;
 - o que gerar (inclusão, contatos, baixa, devolução) e quais listas usar;
 - CNPJ do credor e códigos dos arquivos gerados, empreendimentos e limites de segurança;

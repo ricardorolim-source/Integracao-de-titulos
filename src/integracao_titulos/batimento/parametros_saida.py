@@ -16,6 +16,7 @@ from .colunas import COLUNAS_MAX, COLUNAS_VIC_TRATADA
 from .valores import FormatoValor, maiusculas, tipo_parcela
 
 EXTRA, JUDICIAL = "extra", "judicial"
+FAIXA = "faixa:"  # antes do nome da campanha que vem do aging, para não se confundir com as duas acima
 POR_CAMPANHA = (
     "inclusao",
     "baixa",
@@ -175,21 +176,32 @@ class ArquivosGerados(Modelo):
     def campanhas(self) -> tuple[str, ...]:
         return (EXTRA, JUDICIAL) if self.separar_judicial else (EXTRA,)
 
+    def _nome_da_campanha(self, campanha: str) -> str:
+        nomes = {EXTRA: self.nome_extra, JUDICIAL: self.nome_judicial}
+        return nomes.get(campanha) or campanha.removeprefix(FAIXA)
+
     def caminho(self, tipo: str, campanha: str, cliente: str, base: str, dia: date) -> str:
         """Relativo à pasta do dia."""
         trocas = {
             "{cliente}": cliente,
-            "{campanha}": self.nome_judicial if campanha == JUDICIAL else self.nome_extra,
+            "{campanha}": self._nome_da_campanha(campanha),
             "{data}": dia.strftime(DATAS_NO_NOME[self.data_nos_nomes][0]),
             "{base}": base,
         }
         return re.sub(r"\{\w+\}", lambda achada: trocas[achada[0]], self.nomes_gerados[tipo]) + ".csv"
 
-    def todos_os_caminhos(self, cliente: str, base: str) -> list[str]:
+    def todos_os_caminhos(self, cliente: str, base: str, faixas: tuple[str, ...] = ()) -> list[str]:
+        def campanhas(tipo: str) -> tuple[str, ...]:
+            if tipo not in POR_CAMPANHA:
+                return (EXTRA,)
+            if tipo != "inclusao" or not faixas:
+                return self.campanhas
+            return (*(FAIXA + nome for nome in faixas), *self.campanhas[1:])
+
         return [
             self.caminho(tipo, campanha, cliente, base, date(2026, 12, 31))
             for tipo in self.nomes_gerados
-            for campanha in (self.campanhas if tipo in POR_CAMPANHA else (EXTRA,))
+            for campanha in campanhas(tipo)
         ]
 
     def data(self, valor: date) -> str:

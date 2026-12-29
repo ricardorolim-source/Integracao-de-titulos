@@ -43,7 +43,7 @@ SECOES = {
     "base": "Arquivo da base do cliente",
     "max": "Relatório do MAX",
     "listas": "Listas de clientes",
-    "cobranca": "Situações, tipos e prazos",
+    "cobranca": "Situações, tipos e aging",
     "chave": "Chave da parcela",
     "etapas": "O que o batimento faz",
     "saida": "Identificação nos arquivos gerados",
@@ -63,6 +63,10 @@ NOTA_ARQUIVOS = (
 NOTAS = {
     "base": f"Colunas que o sistema conhece: {', '.join(COLUNAS_BASE)}.",
     "max": f"Colunas que o sistema conhece: {', '.join(COLUNAS_MAX)}.",
+    "cobranca": (
+        "Aging é o atraso, em dias, até o dia do batimento. O MAX só tem o vencimento: se o aging conta de "
+        "outra data, a devolução usa a da base e, para o título que não está nela, o vencimento."
+    ),
     "problemas": f"Colunas que o sistema conhece: {', '.join(COLUNAS_BASE)}.",
     "gerados": (
         "Nos nomes, {cliente} é o nome do cliente nos arquivos; {campanha}, o texto de judicial ou não; "

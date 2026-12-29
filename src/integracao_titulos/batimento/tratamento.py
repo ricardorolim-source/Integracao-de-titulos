@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from ..erros import ErroOperacao
 from .colunas import CONTRATO, M, V
-from .parametros import RegrasBatimento
+from .parametros import VENCIMENTO, RegrasBatimento
 from .valores import data_br, digitos, ler_data, ler_valor, maiusculas, tipo_parcela, valor_vic
 
 LINHAS_DO_EXCEL = 1_048_576
@@ -21,6 +21,7 @@ class Aberta(NamedTuple):
     chave: str
     cpf: str
     vencimento: date
+    aging: date | None  # desde quando conta o atraso; None: não dá para saber, e ela não entra nem volta
     chave_completa: bool = True
 
 
@@ -58,6 +59,8 @@ class BaseVic:
     inconsistencias: list[Inconsistencia] = field(default_factory=list)
     com_erro: LinhasComErro = field(default_factory=LinhasComErro)
     datas_invalidas: list[int] = field(default_factory=list)
+    sem_aging: int = 0  # em aberto, sem a data de que as regras contam o atraso
+    aging_pelo_vencimento: int = 0  # sem essa data, as que as regras mandam contar do vencimento
     datas_retiradas: int = 0  # as inválidas, se as regras mandam só tirar a linha
     sem_empreendimento: Counter[str] = field(default_factory=Counter)  # empresa: parcelas em aberto
 
@@ -137,15 +140,19 @@ def tratar_vic(
             )
             continue
         vistas.add(chave)
-        if revisar := revisar_linha(linha, completa):
-            base.inconsistencias.append(Inconsistencia(revisar, mantida, linha))
+        revisar = revisar_linha(linha, completa)
         if not tipos or tipo_parcela(linha[V["TIPO_PARCELA"]]) in tipos:
             situacao = maiusculas(linha[V["STATUS_TITULO"]])
             if situacao in cobranca.situacoes_aberto:
-                base.abertas.append(Aberta(chave, cpf, vencimento, completa))
+                aging = _inicio_do_aging(linha, vencimento, regras, base)
+                if aging is None:
+                    revisar = f"{revisar} {cobranca.texto_sem_aging}".strip()
+                base.abertas.append(Aberta(chave, cpf, vencimento, aging, completa))
                 _anotar_sem_empreendimento(linha[V["COLIGADA"]], regras, base)
             elif completa and situacao in cobranca.situacoes_pago:
                 base.pagas[chave] = cpf
+        if revisar:
+            base.inconsistencias.append(Inconsistencia(revisar, mantida, linha))
         base.tratadas += 1
         yield linha
     if base.datas_invalidas:
@@ -161,6 +168,28 @@ def tratar_vic(
         )
     if not base.tratadas:
         raise ErroOperacao("BASE_VAZIA", "A base do cliente não tem nenhuma parcela aproveitável.")
+
+
+def _inicio_do_aging(
+    linha: list[str], vencimento: date, regras: RegrasBatimento, base: BaseVic
+) -> date | None:
+    cobranca = regras.cobranca
+    if cobranca.aging_desde == VENCIMENTO or not cobranca.usa_aging:
+        return vencimento
+    desde = ler_data(linha[V[cobranca.aging_desde]], regras.base.formato_data)
+    if desde is not None:
+        return desde
+    if cobranca.sem_data_aging == "parar":
+        raise ErroOperacao(
+            "AGING_SEM_DATA",
+            f"A base do cliente tem parcela em aberto sem data válida em {cobranca.aging_desde}, de onde "
+            f"conta o aging (registro {base.lidas}). Peça a correção.",
+        )
+    if cobranca.sem_data_aging == "vencimento":
+        base.aging_pelo_vencimento += 1
+        return vencimento
+    base.sem_aging += 1
+    return None
 
 
 def na_lista(documento: str, lista: Collection[str], completar_zeros: bool = True) -> bool:

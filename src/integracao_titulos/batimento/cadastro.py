@@ -354,16 +354,19 @@ def _mais_recentes(ambiente: Ambiente, entrada: str, regras: RegrasBatimento) ->
 
 def _contar_base(linhas: Iterator[list[str]], regras: RegrasBatimento) -> tuple[int, dict[str, int]]:
     situacoes = {*regras.cobranca.situacoes_aberto, *regras.cobranca.situacoes_pago}
-    lidas = sem_data = sem_valor = outra_situacao = cobradas = 0
+    lidas = sem_data = sem_valor = outra_situacao = cobradas = sem_aging = 0
+    aging = V[regras.cobranca.aging_desde] if regras.cobranca.usa_aging else V["VENCIMENTO"]
     for linha in linhas:
         lidas += 1
         sem_data += ler_data(linha[V["VENCIMENTO"]], regras.base.formato_data) is None
+        sem_aging += ler_data(linha[aging], regras.base.formato_data) is None
         sem_valor += ler_valor(linha[V["VALOR"]], regras.base.formato_valor) is None
         outra_situacao += maiusculas(linha[V["STATUS_TITULO"]]) not in situacoes
         tipos = regras.cobranca.tipos_cobrados
         cobradas += not tipos or tipo_parcela(linha[V["TIPO_PARCELA"]]) in tipos
     problemas = {
         "com vencimento que não segue o formato": sem_data,
+        "com data do aging que não segue o formato": sem_aging if aging != V["VENCIMENTO"] else 0,
         "com valor que não segue o formato": sem_valor,
         "com situação que não é nem em aberto nem paga": outra_situacao,
     }

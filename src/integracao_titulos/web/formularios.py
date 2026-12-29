@@ -144,8 +144,8 @@ ROTULOS = {
     "situacoes_aberto": "Situações que valem como em aberto",
     "situacoes_pago": "Situações que valem como paga",
     "tipos_cobrados": "Tipos de parcela cobrados",
-    "dias_incluir": "Dias de atraso para incluir",
-    "dias_devolver": "Atraso máximo, em dias, para devolver o cliente que ficou recente",
+    "dias_incluir": "Aging para incluir (dias)",
+    "dias_devolver": "Aging máximo para devolver quem ficou recente (dias)",
     "chave_campos": "Colunas que formam a chave",
     "chave_separador": "Separador da chave",
     "inclusao": "Gerar a inclusão",
@@ -173,9 +173,16 @@ ROTULOS = {
     "codificacao_listas": "Codificação das listas de judiciais e de acordos",
     "judicial_vazia": "Se a lista de judiciais vier vazia",
     "acordos_vazia": "Se a lista de acordos vier vazia",
-    "conta_atraso": "Como contar o atraso",
+    "conta_atraso": "Como contar o aging",
     "so_vencidas": "Incluir só as parcelas já vencidas",
-    "acordo_conta_atraso": "Contar no atraso a parcela que já virou acordo",
+    "acordo_conta_atraso": "Contar no aging a parcela que já virou acordo",
+    "aging_inclusao": "Usar aging na inclusão",
+    "aging_devolucao": "Usar aging na devolução",
+    "aging_desde": "Coluna com a data de início do aging",
+    "sem_data_aging": "Se a data de início do aging vier vazia ou inválida",
+    "texto_sem_aging": "Texto da inconsistência de quem está sem a data do aging",
+    "faixas_aging": "Campanhas da inclusão por faixa de aging",
+    "faixa_conta": "Aging que define a campanha",
     "chave_proibidos": "Caracteres que a parcela do MAX não pode ter",
     "devolver_blacklist": "Devolver os títulos de quem está na blacklist",
     "paga_impede_devolucao": "Se a baixa não é gerada, não devolver a parcela paga",
@@ -262,8 +269,11 @@ AJUDAS = {
     "situacoes_aberto": "Uma por linha. Maiúsculas não importam.",
     "situacoes_pago": "Uma por linha. Maiúsculas não importam.",
     "tipos_cobrados": "Um por linha. Deixe vazio só se a base não tiver a coluna de tipo.",
-    "dias_incluir": "A parcela mais antiga do cliente precisa ter pelo menos esse atraso.",
-    "dias_devolver": "Precisa ser menor que o de incluir.",
+    "dias_incluir": "Entra quem tem esse aging ou mais. Só vale com o aging na inclusão.",
+    "dias_devolver": (
+        "Volta quem tem esse aging ou menos, e também quem não chega ao de incluir. "
+        "Precisa ser menor que ele."
+    ),
     "chave_campos": "Uma por linha, na ordem. Precisa dar o mesmo texto da coluna PARCELA do MAX.",
     "acordo_impede_devolucao": "Marcado, a devolução só sai se a lista de acordos vier.",
     "cnpj_credor": "Com pontuação: 00.000.000/0000-00.",
@@ -289,6 +299,19 @@ AJUDAS = {
     "decimal_na_saida": "Sem separar os milhares. Vale para os arquivos de importação.",
     "data_na_saida": "Vale para os arquivos de importação e a base com inconsistência.",
     "documento_so_numeros": "Vale para os arquivos de importação.",
+    "aging_inclusao": (
+        "Desmarcado, o atraso não importa: entram até as que vão vencer. As outras regras continuam valendo."
+    ),
+    "aging_devolucao": "Desmarcado, o título só volta se sair da base ou deixar de ser cobrável.",
+    "aging_desde": (
+        "O nome no sistema, como VENCIMENTO. Para outra data do arquivo, ligue a coluna dela, nas Colunas da "
+        "base, a uma que não esteja em uso, como DATA CONTRATO."
+    ),
+    "faixas_aging": (
+        "Uma por linha: a partir de quantos dias => texto de {campanha}. Exemplo: 0 => 78. Vazio, sem "
+        "faixas. A primeira começa em 0 ou, se o aging é o do cliente, até no de "
+        "incluir. Os judiciais continuam no arquivo deles, se saem separados."
+    ),
     "so_vencidas": "As que já estão no MAX não voltam por causa disso.",
     "completar_zeros": "Desmarcado, um cliente da blacklist pode passar; o resultado avisa.",
     "colunas_inclusao": "Uma por linha, na ordem: título da coluna => de onde vem.",
@@ -370,6 +393,9 @@ OPCOES = {
     "cliente_e_contrato": "Todos os títulos do cliente e do contrato",
     "cliente": "Todos os títulos do cliente",
     "contrato": "Todos os títulos do contrato",
+    "vencimento": "Contar do vencimento",
+    "maior_do_cliente": "O maior entre as parcelas do cliente",
+    "da_parcela": "O de cada parcela",
     "ninguem": "Nenhum: só avisar",
     "sem_baixa": "Não cobrar nem dar baixa",
     "padrao": "Não cobrar, mas dar baixa",

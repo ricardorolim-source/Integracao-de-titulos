@@ -5,7 +5,7 @@ import logging
 import os
 import shutil
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
@@ -29,7 +29,7 @@ from .entradas import (
     resumo_sha256,
 )
 from .parametros import TODOS_OS_CSV, RegrasBatimento
-from .parametros_saida import EXTRA, JUDICIAL
+from .parametros_saida import EXTRA, FAIXA, JUDICIAL
 from .regras import Decisao, Listas, decidir, separar
 from .saidas import (
     COLUNAS_MAX_INCONSISTENCIAS,
@@ -362,6 +362,16 @@ def _gerar(
             f"{', '.join(map(str, blacklist.duvidosas))}. Corrija, ou o cliente certo pode ser cobrado."
         )
     avisos += _avisos_das_bases(base_vic, base_max)
+    if base_vic.sem_aging:
+        avisos.append(
+            f"{base_vic.sem_aging} parcela(s) em aberto sem data válida em {regras.cobranca.aging_desde}, de "
+            "onde conta o aging. Elas não entram na inclusão nem na devolução comum: veja as inconsistências."
+        )
+    if base_vic.aging_pelo_vencimento:
+        avisos.append(
+            f"{base_vic.aging_pelo_vencimento} parcela(s) em aberto sem data válida em "
+            f"{regras.cobranca.aging_desde} tiveram o aging contado do vencimento, como mandam as regras."
+        )
     if regras.etapas.devolucao:
         avisos += _avisos_dos_segurados(decisao.seguradas, decisao.linhas_sem_titulo)
     if sem_data:
@@ -651,7 +661,10 @@ def _gravar_da_base(
         ("baixa", regras.conteudo.colunas_baixa, pagas),
     ):
         montar = montador_da_base(tipo, dia, regras)
-        for campanha, parte in _por_campanha(linhas, lambda v: v[V["CPFCNPJ_LIMPO"]], listas, regras):
+        partes = _por_campanha(linhas, lambda v: v[V["CPFCNPJ_LIMPO"]], listas, regras)
+        if tipo == "inclusao" and regras.cobranca.faixas_aging:
+            partes = _por_faixa(partes, decisao.faixas, regras)
+        for campanha, parte in partes:
             gravador.gravar(tipo, colunas, map(montar, parte), campanha=campanha)
     if not regras.etapas.contatos:
         return 0, sem_data
@@ -696,6 +709,18 @@ def _por_campanha(
         (EXTRA, [i for i in itens if cpf(i) not in listas.judiciais]),
         (JUDICIAL, [i for i in itens if cpf(i) in listas.judiciais]),
     )
+
+
+def _por_faixa(
+    partes: tuple[tuple[str, list], ...], faixas: Mapping[str, str], regras: RegrasBatimento
+) -> tuple[tuple[str, list], ...]:
+    """Divide pelas campanhas do aging a parte que não é a dos clientes judiciais."""
+    return tuple(
+        (FAIXA + nome, [linha for linha in linhas if faixas[linha[V["CHAVE"]]] == nome])
+        for campanha, linhas in partes
+        if campanha == EXTRA
+        for nome in regras.cobranca.faixas_aging.values()
+    ) + tuple(parte for parte in partes if parte[0] != EXTRA)
 
 
 def _numeros(vic: BaseVic, base: BaseMax, decisao: Decisao, listas: Listas) -> dict[str, int]:

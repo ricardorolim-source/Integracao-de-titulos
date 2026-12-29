@@ -4,7 +4,7 @@ from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from .parametros import RegrasBatimento
+from .parametros import VENCIMENTO, RegrasBatimento
 from .segurados import ligar
 from .tratamento import Aberta, BaseMax, LinhasComErro, Titulo, na_lista
 
@@ -36,6 +36,7 @@ class Decisao:
     blacklist_padrao: list[Titulo] = field(default_factory=list)
     blacklist_sem_baixa: list[Titulo] = field(default_factory=list)
     seguradas: int = 0  # voltariam, mas a linha delas na base veio com erro
+    faixas: Mapping[str, str] = field(default_factory=dict)  # parcela da inclusão: campanha do aging
     linhas_sem_titulo: int = 0  # linhas com erro que não se ligam a nenhum título do MAX
 
 
@@ -53,7 +54,9 @@ def decidir(
     chaves_em_aberto = {t.chave for t in em_aberto}
 
     abertas = list(abertas)
-    pode_cobrar = _pode_cobrar(abertas, com_acordo, listas, dia, regras)
+    cobraveis = _cobraveis(abertas, com_acordo, listas, regras)
+    mais_antigas = _mais_antigas(abertas, com_acordo, regras)
+    pode_cobrar = _pode_cobrar(cobraveis, mais_antigas, dia, regras)
     # Sem o CPF inteiro não dá para conferir a blacklist: não inclui, mas também não devolve.
     sem_documento = {a.chave for a in abertas if len(a.cpf) not in TAMANHOS_DOCUMENTO}
     # Só não entram: as que já estão no MAX continuam lá.
@@ -65,12 +68,18 @@ def decidir(
         c for c, cpf in pagas.items() if c in chaves_em_aberto and not na_lista(cpf, listas.sem_baixa, zeros)
     )
 
-    recentes = _recentes(base.titulos, dia, regras)
+    if regras.cobranca.aging_devolucao:
+        recentes = _recentes(base.titulos, abertas, mais_antigas, dia, regras)
+        continuam = pode_cobrar - recentes
+    else:  # o que está na base fica, por mais recente que seja
+        continuam = frozenset(a.chave for a in cobraveis)
+    # Sem a data do aging não dá para dizer que a parcela é recente.
+    sem_aging = {a.chave for a in cobraveis if a.aging is None}
     ficam = _nao_devolver(listas, regras)
     candidatas = [
         t
         for t in em_aberto
-        if t.cpf not in listas.blacklist and (t.chave not in pode_cobrar or t.chave in recentes)
+        if t.cpf not in listas.blacklist and t.chave not in continuam and t.chave not in sem_aging
     ]
     # Sem gerar a baixa, a parcela paga de quem está na blacklist ficaria em cobrança: ela volta.
     com_baixa = baixa if regras.etapas.baixa else frozenset()
@@ -85,9 +94,11 @@ def decidir(
     devolver, devolver_com_erro = (
         [t for t in titulos if not segurados.segura(t)] for titulos in (devolucao, com_erro)
     )
+    inclusao = pode_cobrar - chaves_em_aberto - sem_documento - chave_incompleta - a_vencer
     return Decisao(
         pode_cobrar=pode_cobrar,
-        inclusao=pode_cobrar - chaves_em_aberto - sem_documento - chave_incompleta - a_vencer,
+        inclusao=inclusao,
+        faixas=_faixas(abertas, inclusao, mais_antigas, dia, regras),
         baixa=baixa,
         candidatas_a_devolver=len(candidatas),
         devolucao=devolver,
@@ -106,42 +117,78 @@ def separar(padrao: Set[str], sem_baixa: Set[str], prioridade: str) -> tuple[Set
     return padrao - sem_baixa, sem_baixa
 
 
-def _pode_cobrar(
-    abertas: Iterable[Aberta], com_acordo: Set[str], listas: Listas, dia: date, regras: RegrasBatimento
-) -> frozenset[str]:
-    """Passos 7 a 10. O que já virou acordo não entra e, a menos que as regras digam, não conta no atraso."""
-    cobranca, limite = regras.cobranca, dia - timedelta(days=regras.cobranca.dias_incluir)
-    abertas = list(abertas)
-    restantes = [a for a in abertas if a.chave not in com_acordo]
-    contadas = abertas if cobranca.acordo_conta_atraso else restantes
-    mais_antiga: dict[str, date] = {}
-    for parcela in contadas:
-        atual = mais_antiga.get(parcela.cpf)
-        if atual is None or parcela.vencimento < atual:
-            mais_antiga[parcela.cpf] = parcela.vencimento
+def _cobraveis(
+    abertas: Iterable[Aberta], com_acordo: Set[str], listas: Listas, regras: RegrasBatimento
+) -> list[Aberta]:
+    """Passos 7 e 8, sem olhar o atraso: o que não virou acordo, de quem não está na blacklist."""
     bloqueados, zeros = listas.blacklist, regras.blacklist.completar_zeros
-    clientes = {
-        cpf
-        for cpf, vencimento in mais_antiga.items()
-        if vencimento <= limite and not na_lista(cpf, bloqueados, zeros)
+    return [a for a in abertas if a.chave not in com_acordo and not na_lista(a.cpf, bloqueados, zeros)]
+
+
+def _mais_antigas(
+    abertas: Iterable[Aberta], com_acordo: Set[str], regras: RegrasBatimento
+) -> dict[str, date]:
+    """De cada cliente, desde quando conta o atraso. O acordo só conta se as regras mandarem."""
+    antigas: dict[str, date] = {}
+    for a in abertas:
+        if a.aging is None or (a.chave in com_acordo and not regras.cobranca.acordo_conta_atraso):
+            continue
+        antigas[a.cpf] = min(a.aging, antigas.get(a.cpf, a.aging))
+    return antigas
+
+
+def _pode_cobrar(
+    cobraveis: Iterable[Aberta], mais_antigas: Mapping[str, date], dia: date, regras: RegrasBatimento
+) -> frozenset[str]:
+    """Passos 9 e 10. Sem a data do aging, a parcela não entra, mesmo com outras do cliente em atraso."""
+    cobranca, limite = regras.cobranca, dia - timedelta(days=regras.cobranca.dias_incluir)
+    com_data = [a for a in cobraveis if a.aging is not None]
+    if not cobranca.aging_inclusao:
+        return frozenset(a.chave for a in com_data)
+    if cobranca.conta_atraso == "por_parcela":
+        return frozenset(a.chave for a in com_data if a.aging <= limite)
+    return frozenset(a.chave for a in com_data if mais_antigas[a.cpf] <= limite)
+
+
+def _faixas(
+    abertas: Iterable[Aberta],
+    inclusao: Set[str],
+    mais_antigas: Mapping[str, date],
+    dia: date,
+    regras: RegrasBatimento,
+) -> dict[str, str]:
+    """A campanha de cada parcela da inclusão, pelo atraso dela ou do cliente. Vazio se não há faixas."""
+    cobranca = regras.cobranca
+    if not cobranca.faixas_aging:
+        return {}
+    do_cliente = cobranca.faixa_conta == "maior_do_cliente"
+    return {
+        a.chave: cobranca.faixa((dia - (mais_antigas[a.cpf] if do_cliente else a.aging)).days)
+        for a in abertas
+        if a.chave in inclusao
     }
-    por_parcela = cobranca.conta_atraso == "por_parcela"
-    return frozenset(
-        a.chave for a in restantes if a.cpf in clientes and (a.vencimento <= limite or not por_parcela)
-    )
 
 
-def _recentes(titulos: Iterable[Titulo], dia: date, regras: RegrasBatimento) -> set[str]:
+def _recentes(
+    titulos: Iterable[Titulo],
+    abertas: Iterable[Aberta],
+    mais_antigas: Mapping[str, date],
+    dia: date,
+    regras: RegrasBatimento,
+) -> set[str]:
     """Chaves sem atraso bastante para ficar no MAX: do cliente, pela mais antiga, ou de cada parcela."""
-    limite = dia - timedelta(days=regras.cobranca.dias_devolver)
-    titulos = list(titulos)
-    em_aberto = [t for t in titulos if t.aberto]
-    if regras.cobranca.conta_atraso == "por_parcela":
-        return {t.chave for t in em_aberto if t.vencimento >= limite}
+    cobranca, limite = regras.cobranca, dia - timedelta(days=regras.cobranca.dias_devolver)
+    # O MAX só tem o vencimento. Se o aging conta de outra data, vale a da base, como na inclusão.
+    outra_data = cobranca.aging_desde != VENCIMENTO
+    da_base = {a.chave: a.aging for a in abertas if a.aging is not None} if outra_data else {}
+    datas = [(t, da_base.get(t.chave, t.vencimento)) for t in titulos]
+    if cobranca.conta_atraso == "por_parcela":
+        return {t.chave for t, desde in datas if t.aberto and desde >= limite}
     # Conta o mesmo que a inclusão: senão a parcela entraria num dia e voltaria no outro.
-    contados = titulos if regras.cobranca.acordo_conta_atraso else em_aberto
-    antigos = {t.cpf for t in contados if t.vencimento < limite}
-    return {t.chave for t in em_aberto if t.cpf not in antigos}
+    antigos = {t.cpf for t, desde in datas if (t.aberto or cobranca.acordo_conta_atraso) and desde < limite}
+    if outra_data:  # a parcela que deu o atraso ao cliente na inclusão pode não estar no MAX
+        antigos |= {cpf for cpf, desde in mais_antigas.items() if desde < limite}
+    return {t.chave for t, _ in datas if t.aberto and t.cpf not in antigos}
 
 
 def _nao_devolver(listas: Listas, regras: RegrasBatimento) -> Set[str] | None:
