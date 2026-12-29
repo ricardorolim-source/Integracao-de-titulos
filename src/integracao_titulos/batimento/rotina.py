@@ -353,6 +353,7 @@ def _gerar(
             "Blacklist: CPF/CNPJ com dígito verificador errado nas linhas "
             f"{', '.join(map(str, blacklist.duvidosas))}. Corrija, ou o cliente certo pode ser cobrado."
         )
+    avisos += _avisos_das_bases(base_vic, base_max)
     if sem_data:
         avisos.append(
             f"{sem_data} baixa(s) sem data de pagamento válida ficaram fora do arquivo. Pergunte ao cliente."
@@ -386,6 +387,26 @@ def _gerar(
         entradas |= {"blacklist": {"arquivo": blacklist.arquivo, "sha256": blacklist.sha256}}
     desligadas = [rotulo for etapa, rotulo in ETAPAS.items() if not getattr(regras.etapas, etapa)]
     return Resumo(dia.isoformat(), entradas, numeros, avisos, gravador.arquivos, desligadas=desligadas)
+
+
+def _avisos_das_bases(vic: BaseVic, base_max: BaseMax) -> list[str]:
+    avisos = []
+    if base_max.copias:
+        avisos.append(
+            f"A lista do MAX tem {base_max.copias} linha(s) idênticas a outra. Elas foram descartadas."
+        )
+    if vic.sem_baixa_sem_zeros:
+        avisos.append(
+            f"{vic.sem_baixa_sem_zeros} linha(s) da base têm CPF/CNPJ sem os zeros da frente, de cliente da "
+            "blacklist sem baixa. Elas foram tratadas como dele."
+        )
+    if vic.sem_empreendimento:
+        avisos.append(
+            f"{vic.sem_empreendimento.total()} parcela(s) em aberto na base são de empresa sem "
+            "empreendimento nas regras, e usam o nome da empresa: "
+            f"{listar_nomes(sorted(vic.sem_empreendimento))}."
+        )
+    return avisos
 
 
 @contextmanager
@@ -632,7 +653,7 @@ def _numeros(vic: BaseVic, base: BaseMax, decisao: Decisao, listas: Listas) -> d
         "vic_lidas": vic.lidas,
         "vic_tratadas": vic.tratadas,
         "vic_sem_baixa": vic.sem_baixa,
-        "max_lidos": len(base.titulos) + len(base.com_erro),
+        "max_lidos": len(base.titulos) + len(base.com_erro) + base.copias,
         "max_tratados": len(base.titulos),
         "max_com_erro": len(base.com_erro),
         "clientes_judiciais": len(listas.judiciais),

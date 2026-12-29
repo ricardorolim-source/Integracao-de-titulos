@@ -1,6 +1,7 @@
 """Trata a base do cliente e os títulos do MAX (passos 2 a 6 do guia)."""
 
 import csv
+from collections import Counter
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
@@ -17,6 +18,7 @@ EM_MAIUSCULAS = tuple(
 )
 ABERTO, COM_ACORDO = "ABERTO", "LIQUIDADO COM ACORDO"
 LINHAS_DO_EXCEL = 1_048_576
+CHAVE_INCOMPLETA = "CHAVE incompleta;"
 CHAVE_REPETIDA = "CHAVE repetida em outra linha (o fluxo usa a primeira);"
 
 
@@ -24,6 +26,7 @@ class Aberta(NamedTuple):
     chave: str
     cpf: str
     vencimento: date
+    chave_completa: bool = True
 
 
 class Inconsistencia(NamedTuple):
@@ -39,11 +42,13 @@ class BaseVic:
     lidas: int = 0
     tratadas: int = 0
     sem_baixa: int = 0
+    sem_baixa_sem_zeros: int = 0  # dos anteriores, os achados só depois de completar o CPF/CNPJ
     repetidas: set[str] = field(default_factory=set)
     abertas: list[Aberta] = field(default_factory=list)  # em aberto, de tipo cobrado
     pagas: dict[str, str] = field(default_factory=dict)  # chave: cpf; baixadas, de tipo cobrado
     inconsistencias: list[Inconsistencia] = field(default_factory=list)
     datas_invalidas: list[int] = field(default_factory=list)
+    sem_empreendimento: Counter[str] = field(default_factory=Counter)  # empresa: parcelas em aberto
 
 
 class Titulo(NamedTuple):
@@ -59,6 +64,7 @@ class BaseMax:
     titulos: list[Titulo]
     fora_do_padrao: list[Titulo]
     repetidos: list[Titulo]
+    copias: int = 0  # linhas idênticas a outra, descartadas
 
     @property
     def com_erro(self) -> list[Titulo]:
@@ -79,6 +85,7 @@ def tratar_vic(
     data_base, cobranca = data_br(dia), regras.cobranca
     tipos = frozenset(cobranca.tipos_cobrados)
     tem_coligada = "COLIGADA" in regras.base.colunas_base
+    campos_da_chave = [V[c] for c in regras.chave.chave_campos]
     vistas: set[str] = set()
     for bruta in linhas:
         base.lidas += 1
@@ -90,21 +97,24 @@ def tratar_vic(
         if vencimento is None:
             base.datas_invalidas.append(base.lidas)
             continue
-        if cpf in sem_baixa:
+        if na_lista(cpf, sem_baixa):
             base.sem_baixa += 1
+            base.sem_baixa_sem_zeros += cpf not in sem_baixa
             continue
-        if chave in vistas:
+        completa = all(linha[p].strip() for p in campos_da_chave)
+        if completa and chave in vistas:
             base.repetidas.add(chave)
             base.inconsistencias.append(Inconsistencia(CHAVE_REPETIDA, "mantida na base", linha))
             continue
         vistas.add(chave)
-        if revisar := _a_revisar(linha, tem_coligada):
+        if revisar := _a_revisar(linha, tem_coligada, completa):
             base.inconsistencias.append(Inconsistencia(revisar, "mantida na base", linha))
         if not tipos or tipo_parcela(linha[V["TIPO_PARCELA"]]) in tipos:
             situacao = maiusculas(linha[V["STATUS_TITULO"]])
             if situacao in cobranca.situacoes_aberto:
-                base.abertas.append(Aberta(chave, cpf, vencimento))
-            elif situacao in cobranca.situacoes_pago:
+                base.abertas.append(Aberta(chave, cpf, vencimento, completa))
+                _anotar_sem_empreendimento(linha[V["COLIGADA"]], regras, base)
+            elif completa and situacao in cobranca.situacoes_pago:
                 base.pagas[chave] = cpf
         base.tratadas += 1
         yield linha
@@ -123,6 +133,21 @@ def tratar_vic(
         raise ErroOperacao("BASE_VAZIA", "A base do cliente não tem nenhuma parcela aproveitável.")
 
 
+def na_lista(documento: str, lista: Collection[str]) -> bool:
+    """O Excel tira os zeros da frente: `documento` também vale se, com eles, estiver na lista."""
+    if documento in lista:
+        return True
+    return bool(documento) and any(
+        documento.zfill(tamanho) in lista for tamanho in (11, 14) if len(documento) < tamanho
+    )
+
+
+def _anotar_sem_empreendimento(empresa: str, regras: RegrasBatimento, base: BaseVic) -> None:
+    nomes = regras.empreendimentos
+    if empresa and nomes.empreendimentos and nomes.procurar(empresa) is None:
+        base.sem_empreendimento[empresa] += 1
+
+
 def _tratar_linha(bruta: list[str], regras: RegrasBatimento, data_base: str) -> tuple[list[str], date | None]:
     linha = list(bruta)
     for posicao in EM_MAIUSCULAS:
@@ -134,7 +159,7 @@ def _tratar_linha(bruta: list[str], regras: RegrasBatimento, data_base: str) -> 
     residencial, comercial, celular = (digitos(linha[V[c]]) for c in TELEFONES)
     coligada = linha[V["COLIGADA"]]
     linha += (
-        regras.empreendimentos.empreendimentos.get(coligada, coligada),
+        regras.empreendimentos.procurar(coligada) or coligada,
         data_base,
         regras.chave.chave_separador.join(linha[V[c]].strip() for c in regras.chave.chave_campos),
         digitos(linha[V["CPFCNPJ_CLIENTE"]]),
@@ -166,9 +191,11 @@ def _ausentes(linha: list[str]) -> str:
     return " ".join(motivos)
 
 
-def _a_revisar(linha: list[str], tem_coligada: bool) -> str:
+def _a_revisar(linha: list[str], tem_coligada: bool, chave_completa: bool) -> str:
     """Continuam no batimento, mas o cliente precisa ser avisado (seção 4 do guia)."""
     motivos = []
+    if not chave_completa:
+        motivos.append(CHAVE_INCOMPLETA)
     if not linha[V["STATUS_TITULO"]].strip():
         motivos.append("STATUS vazio;")
     if tem_coligada and not linha[V["COLIGADA"]]:
@@ -185,19 +212,26 @@ def tratar_max(linhas: Iterable[list[str]], regras: RegrasBatimento) -> BaseMax:
     titulos: list[Titulo] = []
     fora_do_padrao: list[Titulo] = []
     repetidos: list[Titulo] = []
-    vistas: set[str] = set()
+    vistas: dict[str, list[str]] = {}
+    com_erro: set[tuple[str, ...]] = set()
+    copias = 0
     for numero, bruta in enumerate(linhas, start=2):
         titulo = _ler_titulo(bruta, numero, regras)
-        if not chave_valida.fullmatch(titulo.chave):
+        # A mesma linha duas vezes é repetição do relatório, e não outro título.
+        if vistas.get(titulo.chave) == titulo.linha or tuple(titulo.linha) in com_erro:
+            copias += 1
+        elif not chave_valida.fullmatch(titulo.chave):
             fora_do_padrao.append(titulo)
+            com_erro.add(tuple(titulo.linha))
         elif titulo.chave in vistas:
             repetidos.append(titulo)
+            com_erro.add(tuple(titulo.linha))
         else:
-            vistas.add(titulo.chave)
+            vistas[titulo.chave] = titulo.linha
             titulos.append(titulo)
     if not any(t.aberto for t in titulos):
         raise ErroOperacao("MAX_VAZIO", "A lista do MAX não tem nenhum título aberto.")
-    return BaseMax(titulos, fora_do_padrao, repetidos)
+    return BaseMax(titulos, fora_do_padrao, repetidos, copias)
 
 
 def _ler_titulo(bruta: list[str], numero: int, regras: RegrasBatimento) -> Titulo:

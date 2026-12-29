@@ -196,6 +196,14 @@ retida, até ser autorizada, se passar do limite das regras (na VIC, 5% dos tít
 1% de um dia para o outro). Refazer um dia guarda a pasta anterior com outro nome. A suspeita de revenda (passo 14 do
 guia) continua sendo conferida por uma pessoa.
 
+Dado com problema que não para o batimento, mas aparece nos avisos ou nas inconsistências:
+
+- parcela da base com um campo da chave em branco não gera inclusão nem baixa, e vai para `vic_inconsistencias`;
+- linha idêntica a outra na lista do MAX é descartada; repetida com alguma diferença vai para `max_inconsistencias`;
+- CPF/CNPJ da base sem os zeros da frente vale como o da blacklist sem baixa;
+- o empreendimento é achado mesmo se o nome da empresa vier sem acento; sem empreendimento nas regras, sai o nome da
+  empresa.
+
 ### Filtrar e ordenar
 
 Painel, Arquivos, Saídas, Cadastros e Usuários têm filtro e ordenação pelas colunas. Os dois valem para todos os

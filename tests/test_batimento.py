@@ -15,9 +15,9 @@ from conftest import publicar_regras
 from integracao_titulos.batimento import fila, rotina
 from integracao_titulos.batimento.colunas import COLUNAS_MAX, COLUNAS_VIC
 from integracao_titulos.batimento.entradas import localizar
-from integracao_titulos.batimento.parametros import regras_da_vic
+from integracao_titulos.batimento.parametros import Empreendimentos, regras_da_vic
 from integracao_titulos.batimento.rotina import Opcoes, executar_batimento
-from integracao_titulos.batimento.valores import ler_data, pontuar, telefone, valor_max, valor_vic
+from integracao_titulos.batimento.valores import ler_data, pontuar, sem_acento, telefone, valor_max, valor_vic
 from integracao_titulos.erros import ErroOperacao
 from integracao_titulos.modelos import (
     IntegracaoBatimento,
@@ -27,7 +27,7 @@ from integracao_titulos.modelos import (
     StatusExecucao,
     agora,
 )
-from integracao_titulos.motor.regras import cpf_valido
+from integracao_titulos.motor.regras import cnpj_valido, cpf_valido
 from integracao_titulos.servico import ciclo
 from integracao_titulos.usuarios import salvar_usuario
 from integracao_titulos.web.app import criar_app
@@ -716,6 +716,116 @@ def test_cpf_incompleto_na_vic_nao_entra_nem_devolve(recursos, pastas):
     assert ler(recursos, "inclusao", "Batimento_VIC_1_extra") is None
     devolvidas = {r["PARCELA"] for r in ler(recursos, "devolucao", "Devolucao_VIC_1_extra")}
     assert "90007-7" not in devolvidas
+
+
+@pytest.mark.parametrize("campo", ["*NÚMERO CONTRATO", "*PARCELA"])
+def test_chave_incompleta_vai_para_revisao_e_nao_entra(recursos, pastas, campo):
+    # Repetida de propósito: sem a chave inteira não dá para dizer que são a mesma parcela.
+    novas = [vic("90001", "7", ANA, **{campo: " "})] * 2
+    trocar(pastas / "vic" / "candiotto.csv", COLUNAS_VIC, lambda linhas: [*linhas, *novas])
+    resumo = rodar(recursos)
+    inclusao = ler(recursos, "inclusao", "Batimento_VIC_1_extra")
+    assert [r["PARCELA"] for r in inclusao] == ["90001-1001", "90001-1002"]
+    problemas = ler(recursos, "inconsistencias", "vic_inconsistencias")
+    assert [(p["motivo_inconsistencia"], p["situacao_no_fluxo"]) for p in problemas] == [
+        ("CHAVE incompleta;", "mantida na base")
+    ] * 2
+    assert resumo.numeros["inclusao"] == 2
+
+
+def test_chave_incompleta_paga_nao_gera_baixa(recursos, pastas):
+    paga = vic("", "7", ANA, STATUS="BAIXADO", DT_BAIXA="22/12/2026")
+    trocar(pastas / "vic" / "candiotto.csv", COLUNAS_VIC, lambda linhas: [*linhas, paga])
+    trocar(pastas / "max" / f"MaxSmart_{SUFIXO}.csv", COLUNAS_MAX, lambda ls: [*ls, maximo("-7", ANA)])
+    rodar(recursos)
+    assert [r["NUMERO DOC"] for r in ler(recursos, "baixa", "Baixa_VIC_1_extra")] == ["90003-1"]
+
+
+def test_linha_identica_no_max_e_descartada_com_aviso(recursos, pastas):
+    novas = [maximo("90001-1002", ANA), maximo("8,1-1", HUGO)]
+    trocar(pastas / "max" / f"MaxSmart_{SUFIXO}.csv", COLUNAS_MAX, lambda ls: [*ls, *novas, *novas])
+    resumo = rodar(recursos)
+    com_erro = ler(recursos, "devolucao", "Devolucao_VIC_1_extra_inconsistencia_em_aberto")
+    assert [r["PARCELA"] for r in com_erro] == ["9,006-2", "8,1-1"]
+    assert "2 linha(s) idênticas" in resumo.avisos[0]
+
+
+def test_titulo_repetido_com_diferenca_no_max_continua_inconsistente(recursos, pastas):
+    novas = [maximo("90001-1002", ANA), maximo("90001-1002", ANA, VALOR="7")]
+    trocar(pastas / "max" / f"MaxSmart_{SUFIXO}.csv", COLUNAS_MAX, lambda ls: [*ls, *novas])
+    rodar(recursos)
+    com_erro = ler(recursos, "devolucao", "Devolucao_VIC_1_extra_inconsistencia_em_aberto")
+    assert [r["PARCELA"] for r in com_erro] == ["9,006-2", "90001-1002"]
+
+
+def _com_zeros(tamanho: int, zeros: int) -> str:
+    valido = cpf_valido if tamanho == 11 else cnpj_valido
+    base = "0" * zeros + "7" * (tamanho - zeros - 2)
+    return next(d for n in range(100) if valido(d := f"{base}{n:02d}"))
+
+
+@pytest.mark.parametrize(("tamanho", "zeros"), [(11, 1), (11, 2), (14, 1), (14, 2)])
+def test_sem_baixa_vale_para_documento_sem_os_zeros_da_frente(recursos, pastas, tamanho, zeros):
+    documento = _com_zeros(tamanho, zeros)
+    paga = vic(
+        "90008",
+        "1",
+        documento,
+        STATUS="BAIXADO",
+        DT_BAIXA="22/12/2026",
+        **{"*CPF/CNPJ": documento.lstrip("0")},
+    )
+    trocar(pastas / "vic" / "candiotto.csv", COLUNAS_VIC, lambda linhas: [*linhas, paga])
+    trocar(
+        pastas / "max" / f"MaxSmart_{SUFIXO}.csv", COLUNAS_MAX, lambda ls: [*ls, maximo("90008-1", documento)]
+    )
+    gravar_blacklist(pastas, (documento, "SEM BAIXA"))
+    resumo = rodar(recursos)
+    assert "90008-1" not in {r["NUMERO DOC"] for r in ler(recursos, "baixa", "Baixa_VIC_1_extra")}
+    assert any("sem os zeros da frente" in aviso for aviso in resumo.avisos)
+    assert resumo.numeros["vic_sem_baixa"] == 1
+
+
+def test_blacklist_padrao_vale_para_cnpj_que_sem_os_zeros_parece_cpf(recursos, pastas):
+    documento = _com_zeros(14, 3)
+    nova = vic("90008", "1", documento, **{"*CPF/CNPJ": documento.lstrip("0")})
+    trocar(pastas / "vic" / "candiotto.csv", COLUNAS_VIC, lambda linhas: [*linhas, nova])
+    gravar_blacklist(pastas, (documento, "PADRAO"))
+    rodar(recursos)
+    inclusao = ler(recursos, "inclusao", "Batimento_VIC_1_extra")
+    assert [r["PARCELA"] for r in inclusao] == ["90001-1001", "90001-1002"]
+
+
+def test_empreendimento_nao_depende_do_acento(recursos, pastas):
+    empresa = next(e for e in regras_da_vic().empreendimentos.empreendimentos if sem_acento(e) != e)
+    novas = [
+        vic("90001", "8", ANA, COLIGADA=empresa),
+        vic("90001", "9", ANA, COLIGADA=sem_acento(empresa).lower()),
+    ]
+    trocar(pastas / "vic" / "candiotto.csv", COLUNAS_VIC, lambda linhas: [*linhas, *novas])
+    resumo = rodar(recursos)
+    com_acento, sem = ler(recursos, "inclusao", "Batimento_VIC_1_extra")[-2:]
+    assert sem["EMPREENDIMENTO"] == com_acento["EMPREENDIMENTO"] != empresa
+    assert resumo.avisos == []
+
+
+def test_empresa_sem_empreendimento_gera_aviso(recursos, pastas):
+    nova = vic("90001", "8", ANA, COLIGADA="Empresa Nova")
+    trocar(pastas / "vic" / "candiotto.csv", COLUNAS_VIC, lambda linhas: [*linhas, nova])
+    resumo = rodar(recursos)
+    assert ler(recursos, "inclusao", "Batimento_VIC_1_extra")[-1]["EMPREENDIMENTO"] == "EMPRESA NOVA"
+    assert "EMPRESA NOVA" in resumo.avisos[0] and "1 parcela(s)" in resumo.avisos[0]
+
+
+def test_acento_que_separa_duas_empresas_nao_e_ignorado():
+    nomes = Empreendimentos(empreendimentos={"SÃO JOSÉ": "A", "SAO JOSE": "B", "SÃO JOÃO": "C"})
+    assert [nomes.procurar(e) for e in ("SÃO JOSÉ", "SAO JOSE", "SAO JOSÉ", "SAO JOAO", "OUTRA")] == [
+        "A",
+        "B",
+        None,
+        "C",
+        None,
+    ]
 
 
 def test_baixa_sem_data_fica_fora_com_aviso_e_nao_e_devolvida(recursos, pastas):

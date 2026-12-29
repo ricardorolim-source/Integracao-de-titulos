@@ -7,6 +7,7 @@ import csv
 import re
 from datetime import date
 from fnmatch import fnmatchcase
+from functools import cached_property
 from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, Literal
@@ -15,7 +16,7 @@ from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from ..motor.regras import Modelo
 from .colunas import COLUNAS_BASE, COLUNAS_MAX, COLUNAS_VIC
-from .valores import FormatoData, FormatoValor, maiusculas, tipo_parcela
+from .valores import FormatoData, FormatoValor, maiusculas, sem_acento, tipo_parcela
 
 Texto = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Colunas = dict[str, Texto]
@@ -245,6 +246,20 @@ class Empreendimentos(Modelo):
         if "" in prontos or len(prontos) != len(nomes):
             raise ValueError("há uma empresa vazia ou repetida")
         return prontos
+
+    @cached_property
+    def _sem_acento(self) -> dict[str, str | None]:
+        """None para as empresas que só o acento diferencia: não dá para saber qual é."""
+        nomes: dict[str, str | None] = {}
+        for empresa, nome in self.empreendimentos.items():
+            simples = sem_acento(empresa)
+            nomes[simples] = nome if nomes.get(simples, nome) == nome else None
+        return nomes
+
+    def procurar(self, empresa: str) -> str | None:
+        """O empreendimento da empresa, já em maiúsculas. O acento só conta se separar duas empresas."""
+        exato = self.empreendimentos.get(empresa)
+        return exato if exato is not None else self._sem_acento.get(sem_acento(empresa))
 
 
 class Limites(Modelo):

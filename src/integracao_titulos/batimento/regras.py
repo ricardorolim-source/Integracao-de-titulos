@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from .parametros import RegrasBatimento
-from .tratamento import Aberta, BaseMax, Titulo
+from .tratamento import Aberta, BaseMax, Titulo, na_lista
 
 TAMANHOS_DOCUMENTO = (11, 14)
 
@@ -52,6 +52,8 @@ def decidir(
     )
     # Sem o CPF inteiro não dá para conferir a blacklist: não inclui, mas também não devolve.
     sem_documento = {a.chave for a in abertas if len(a.cpf) not in TAMANHOS_DOCUMENTO}
+    # Com o contrato ou a parcela em branco, a chave não é a de nenhum título.
+    chave_incompleta = {a.chave for a in abertas if not a.chave_completa}
     baixa = frozenset(c for c, cpf in pagas.items() if c in chaves_em_aberto and cpf not in listas.sem_baixa)
 
     recentes = _clientes_recentes(em_aberto, dia - timedelta(days=regras.cobranca.dias_devolver))
@@ -67,7 +69,7 @@ def decidir(
     todos = [*em_aberto, *erros_em_aberto]
     return Decisao(
         pode_cobrar=pode_cobrar,
-        inclusao=pode_cobrar - chaves_em_aberto - sem_documento,
+        inclusao=pode_cobrar - chaves_em_aberto - sem_documento - chave_incompleta,
         baixa=baixa,
         candidatas_a_devolver=len(candidatas),
         devolucao=_devolver(candidatas, baixa, ficam),
@@ -92,7 +94,12 @@ def _pode_cobrar(
         atual = mais_antiga.get(parcela.cpf)
         if atual is None or parcela.vencimento < atual:
             mais_antiga[parcela.cpf] = parcela.vencimento
-    clientes = {cpf for cpf, vencimento in mais_antiga.items() if vencimento <= limite} - listas.blacklist
+    bloqueados = listas.blacklist
+    clientes = {
+        cpf
+        for cpf, vencimento in mais_antiga.items()
+        if vencimento <= limite and not na_lista(cpf, bloqueados)
+    }
     return frozenset(a.chave for a in restantes if a.cpf in clientes)
 
 
