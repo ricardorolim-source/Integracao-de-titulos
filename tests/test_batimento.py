@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import zipfile
+from collections import Counter
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -17,6 +18,8 @@ from integracao_titulos.batimento.colunas import COLUNAS_MAX, COLUNAS_VIC
 from integracao_titulos.batimento.entradas import localizar
 from integracao_titulos.batimento.parametros import Empreendimentos, regras_da_vic
 from integracao_titulos.batimento.rotina import Opcoes, executar_batimento
+from integracao_titulos.batimento.segurados import ligar
+from integracao_titulos.batimento.tratamento import LinhasComErro, Titulo
 from integracao_titulos.batimento.valores import ler_data, pontuar, sem_acento, telefone, valor_max, valor_vic
 from integracao_titulos.erros import ErroOperacao
 from integracao_titulos.modelos import (
@@ -756,6 +759,87 @@ def test_titulo_repetido_com_diferenca_no_max_continua_inconsistente(recursos, p
     rodar(recursos)
     com_erro = ler(recursos, "devolucao", "Devolucao_VIC_1_extra_inconsistencia_em_aberto")
     assert [r["PARCELA"] for r in com_erro] == ["9,006-2", "90001-1002"]
+
+
+def _devolvidas(recursos) -> set[str]:
+    linhas = []
+    for nome in ("Devolucao_VIC_1_extra", "Devolucao_VIC_1_extra_inconsistencia_em_aberto"):
+        linhas += ler(recursos, "devolucao", nome) or []
+    return {r["PARCELA"] for r in linhas}
+
+
+# O que volta se a linha com erro não segurar nada.
+TODAS = {"90002-1", "90006-1", "9,006-2", "90011-1", "90011-2", "90012-1"}
+
+
+@pytest.mark.parametrize(
+    ("mudanca", "seguradas"),
+    [
+        ({"*CPF/CNPJ": ""}, {"90011-1"}),  # a chave inteira diz qual é o título
+        ({"*VENCIMENTO": " "}, {"90011-1"}),
+        ({"*PARCELA": ""}, {"90011-1", "90011-2", "90006-1", "9,006-2"}),  # do contrato e do cliente
+        ({"*PARCELA": "", "STATUS": "BAIXADO"}, {"90011-1", "90011-2", "90006-1", "9,006-2"}),
+        ({"*PARCELA": "", "*CPF/CNPJ": ""}, {"90011-1", "90011-2"}),  # só do contrato
+        ({"*NÚMERO CONTRATO": ""}, {"90006-1", "9,006-2"}),  # só do cliente
+        ({"*NÚMERO CONTRATO": "", "*CPF/CNPJ": ""}, set()),  # não dá para saber de quem é
+    ],
+)
+def test_linha_com_erro_na_base_segura_o_titulo(recursos, pastas, mudanca, seguradas):
+    linha = vic("90011", "1", FABIO, **mudanca)
+    trocar(pastas / "vic" / "candiotto.csv", COLUNAS_VIC, lambda linhas: [*linhas, linha])
+    novos = [maximo("90011-1", BRUNO), maximo("90011-2", BRUNO), maximo("90012-1", BRUNO)]
+    trocar(pastas / "max" / f"MaxSmart_{SUFIXO}.csv", COLUNAS_MAX, lambda ls: [*ls, *novos])
+    resumo = rodar(recursos)
+    assert _devolvidas(recursos) == TODAS - seguradas
+    if seguradas:
+        assert f"{len(seguradas)} título(s) deixaram de ser devolvidos" in resumo.avisos[0]
+    else:
+        assert "1 linha(s) da base com a chave incompleta não foram ligadas" in resumo.avisos[0]
+
+
+def test_linha_com_erro_segura_o_cliente_mesmo_sem_os_zeros_do_cpf(recursos, pastas):
+    documento = _com_zeros(11, 1)
+    linha = vic("", "1", documento, **{"*CPF/CNPJ": documento.lstrip("0")})
+    trocar(pastas / "vic" / "candiotto.csv", COLUNAS_VIC, lambda linhas: [*linhas, linha])
+    trocar(
+        pastas / "max" / f"MaxSmart_{SUFIXO}.csv", COLUNAS_MAX, lambda ls: [*ls, maximo("90012-1", documento)]
+    )
+    rodar(recursos)
+    assert "90012-1" not in _devolvidas(recursos)
+
+
+def test_linha_com_erro_nao_segura_quem_esta_na_blacklist(recursos, pastas):
+    linha = vic("90006", "1", FABIO, **{"*VENCIMENTO": ""})
+    trocar(pastas / "vic" / "candiotto.csv", COLUNAS_VIC, lambda linhas: [*linhas, linha])
+    gravar_blacklist(pastas, (FABIO, "PADRAO"))
+    rodar(recursos)
+    blacklist = ler(recursos, "blacklist", "Devolucao_Blacklist_VIC_1_extra")
+    assert "90006-1" in {r["PARCELA"] for r in blacklist}
+
+
+def _contrato_segurado(contrato, chave, campos=("NUMERO_CONTRATO", "PARCELA"), separador="-", no_max=""):
+    regras = regras_da_vic()
+    mudadas = regras.chave.model_copy(update={"chave_campos": campos, "chave_separador": separador})
+    regras = regras.model_copy(update={"chave": mudadas})
+    linhas = LinhasComErro(incompletas=Counter({("", contrato): 1}))
+    titulo = Titulo(maximo(chave, ANA, NUMERO_CONTRATO=no_max), chave, ANA, DIA, True)
+    segurados = ligar(linhas, [titulo], regras)
+    assert segurados.linhas_sem_titulo == (0 if segurados.segura(titulo) else 1)
+    return segurados.segura(titulo)
+
+
+def test_contrato_e_achado_na_chave_ou_na_coluna_do_max():
+    tres = ("COLIGADA", "NUMERO_CONTRATO", "PARCELA")
+    assert _contrato_segurado("10-A", "10-A-1")  # o separador aparece dentro do contrato
+    assert _contrato_segurado("10", "10-A-1")  # ou da parcela
+    assert _contrato_segurado("100", "1001", separador="")
+    assert _contrato_segurado("10", "1-10", campos=("PARCELA", "NUMERO_CONTRATO"))
+    assert _contrato_segurado("10-A", "X-10-A-1", campos=tres)
+    assert _contrato_segurado("10", "1", campos=("PARCELA",), no_max="10")
+    assert not _contrato_segurado("1", "10-1")
+    assert not _contrato_segurado("X", "X-10-1", campos=tres)
+    assert not _contrato_segurado("10", "1", campos=("PARCELA",))
+    assert not _contrato_segurado("", "10-1")
 
 
 def _com_zeros(tamanho: int, zeros: int) -> str:

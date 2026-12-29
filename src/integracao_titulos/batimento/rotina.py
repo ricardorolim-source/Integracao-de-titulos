@@ -328,7 +328,7 @@ def _gerar(
         )
 
     avisar("Comparando a base do cliente com o MAX.")
-    decisao = decidir(base_vic.abertas, base_vic.pagas, base_max, listas, dia, regras)
+    decisao = decidir(base_vic.abertas, base_vic.pagas, base_max, listas, dia, regras, base_vic.com_erro)
     variacao = _comparar_com_o_anterior(
         ambiente.batimento_saida, dia, base_vic.lidas, regras.limites.variacao_da_base
     )
@@ -354,6 +354,8 @@ def _gerar(
             f"{', '.join(map(str, blacklist.duvidosas))}. Corrija, ou o cliente certo pode ser cobrado."
         )
     avisos += _avisos_das_bases(base_vic, base_max)
+    if regras.etapas.devolucao:
+        avisos += _avisos_dos_segurados(decisao.seguradas, decisao.linhas_sem_titulo)
     if sem_data:
         avisos.append(
             f"{sem_data} baixa(s) sem data de pagamento válida ficaram fora do arquivo. Pergunte ao cliente."
@@ -387,6 +389,21 @@ def _gerar(
         entradas |= {"blacklist": {"arquivo": blacklist.arquivo, "sha256": blacklist.sha256}}
     desligadas = [rotulo for etapa, rotulo in ETAPAS.items() if not getattr(regras.etapas, etapa)]
     return Resumo(dia.isoformat(), entradas, numeros, avisos, gravador.arquivos, desligadas=desligadas)
+
+
+def _avisos_dos_segurados(seguradas: int, linhas_sem_titulo: int) -> list[str]:
+    avisos = []
+    if seguradas:
+        avisos.append(
+            f"{seguradas} título(s) deixaram de ser devolvidos, porque a linha da base que pode ser deles "
+            "veio com erro. Veja as inconsistências e peça a correção ao cliente."
+        )
+    if linhas_sem_titulo:
+        avisos.append(
+            f"{linhas_sem_titulo} linha(s) da base com a chave incompleta não foram ligadas a nenhum título "
+            "do MAX. Se houver um título delas, ele pode ser devolvido: confira nas inconsistências."
+        )
+    return avisos
 
 
 def _avisos_das_bases(vic: BaseVic, base_max: BaseMax) -> list[str]:

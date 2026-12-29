@@ -199,6 +199,8 @@ guia) continua sendo conferida por uma pessoa.
 Dado com problema que não para o batimento, mas aparece nos avisos ou nas inconsistências:
 
 - parcela da base com um campo da chave em branco não gera inclusão nem baixa, e vai para `vic_inconsistencias`;
+- parcela da base sem CPF/CNPJ, vencimento ou campo da chave segura o título dela: ele não é devolvido até a correção.
+  Se a chave está incompleta, ficam todos os títulos do cliente e do contrato. A blacklist continua valendo;
 - linha idêntica a outra na lista do MAX é descartada; repetida com alguma diferença vai para `max_inconsistencias`;
 - CPF/CNPJ da base sem os zeros da frente vale como o da blacklist sem baixa;
 - o empreendimento é achado mesmo se o nome da empresa vier sem acento; sem empreendimento nas regras, sai o nome da

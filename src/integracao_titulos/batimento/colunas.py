@@ -91,6 +91,7 @@ COLUNAS_MAX = tuple(
         "TIPO_PARCELA",
     ]
 )
+CONTRATO = "NUMERO_CONTRATO"
 COLUNAS_BASE = COLUNAS_VIC_TRATADA[: COLUNAS_VIC_TRATADA.index("EMPREENDIMENTO")]  # as que vêm do cliente
 V = {nome: posicao for posicao, nome in enumerate(COLUNAS_VIC_TRATADA)}
 M = {nome: posicao for posicao, nome in enumerate(COLUNAS_MAX)}

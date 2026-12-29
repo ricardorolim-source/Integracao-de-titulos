@@ -5,7 +5,8 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 
 from .parametros import RegrasBatimento
-from .tratamento import Aberta, BaseMax, Titulo, na_lista
+from .segurados import ligar
+from .tratamento import Aberta, BaseMax, LinhasComErro, Titulo, na_lista
 
 TAMANHOS_DOCUMENTO = (11, 14)
 
@@ -32,6 +33,8 @@ class Decisao:
     devolucao_com_erro: list[Titulo] = field(default_factory=list)
     blacklist_padrao: list[Titulo] = field(default_factory=list)
     blacklist_sem_baixa: list[Titulo] = field(default_factory=list)
+    seguradas: int = 0  # voltariam, mas a linha delas na base veio com erro
+    linhas_sem_titulo: int = 0  # linhas com erro que não se ligam a nenhum título do MAX
 
 
 def decidir(
@@ -41,6 +44,7 @@ def decidir(
     listas: Listas,
     dia: date,
     regras: RegrasBatimento,
+    linhas_com_erro: LinhasComErro,
 ) -> Decisao:
     com_acordo = {t.chave for t in base.titulos if not t.aberto}
     em_aberto = [t for t in base.titulos if t.aberto]
@@ -67,15 +71,21 @@ def decidir(
     com_baixa = baixa if regras.etapas.baixa else frozenset()
     erros_em_aberto = [t for t in base.com_erro if t.aberto]
     todos = [*em_aberto, *erros_em_aberto]
+    devolucao = _devolver(candidatas, baixa, ficam)
+    com_erro = _devolver([t for t in erros_em_aberto if t.cpf not in listas.blacklist], baixa, ficam)
+    segurados = ligar(linhas_com_erro, [*base.titulos, *base.com_erro], regras)
+    devolver, devolver_com_erro = (
+        [t for t in titulos if not segurados.segura(t)] for titulos in (devolucao, com_erro)
+    )
     return Decisao(
         pode_cobrar=pode_cobrar,
         inclusao=pode_cobrar - chaves_em_aberto - sem_documento - chave_incompleta,
         baixa=baixa,
         candidatas_a_devolver=len(candidatas),
-        devolucao=_devolver(candidatas, baixa, ficam),
-        devolucao_com_erro=_devolver(
-            [t for t in erros_em_aberto if t.cpf not in listas.blacklist], baixa, ficam
-        ),
+        devolucao=devolver,
+        devolucao_com_erro=devolver_com_erro,
+        seguradas=len(devolucao) + len(com_erro) - len(devolver) - len(devolver_com_erro),
+        linhas_sem_titulo=segurados.linhas_sem_titulo,
         # Quem está nas duas regras segue a SEM BAIXA, a mais restrita.
         blacklist_padrao=[
             t for t in todos if t.cpf in listas.padrao - listas.sem_baixa and t.chave not in com_baixa

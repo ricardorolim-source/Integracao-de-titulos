@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from ..erros import ErroOperacao
-from .colunas import M, V
+from .colunas import CONTRATO, M, V
 from .parametros import RegrasBatimento
 from .valores import data_br, digitos, ler_data, ler_valor, maiusculas, tipo_parcela, valor_vic
 
@@ -36,6 +36,18 @@ class Inconsistencia(NamedTuple):
 
 
 @dataclass
+class LinhasComErro:
+    chaves: set[str] = field(default_factory=set)  # a chave inteira diz qual é o título
+    incompletas: Counter[tuple[str, str]] = field(default_factory=Counter)  # (CPF/CNPJ, contrato): linhas
+
+    def anotar(self, linha: list[str], chave_completa: bool) -> None:
+        if chave_completa:
+            self.chaves.add(linha[V["CHAVE"]])
+        else:
+            self.incompletas[linha[V["CPFCNPJ_LIMPO"]], linha[V[CONTRATO]].strip()] += 1
+
+
+@dataclass
 class BaseVic:
     """O que as regras precisam da base. As linhas inteiras ficam só no arquivo tratado."""
 
@@ -47,6 +59,7 @@ class BaseVic:
     abertas: list[Aberta] = field(default_factory=list)  # em aberto, de tipo cobrado
     pagas: dict[str, str] = field(default_factory=dict)  # chave: cpf; baixadas, de tipo cobrado
     inconsistencias: list[Inconsistencia] = field(default_factory=list)
+    com_erro: LinhasComErro = field(default_factory=LinhasComErro)
     datas_invalidas: list[int] = field(default_factory=list)
     sem_empreendimento: Counter[str] = field(default_factory=Counter)  # empresa: parcelas em aberto
 
@@ -91,7 +104,11 @@ def tratar_vic(
         base.lidas += 1
         linha, vencimento = _tratar_linha(bruta, regras, data_base)
         chave, cpf = linha[V["CHAVE"]], linha[V["CPFCNPJ_LIMPO"]]
-        if ausentes := _ausentes(linha):
+        completa = all(linha[p].strip() for p in campos_da_chave)
+        ausentes = _ausentes(linha)
+        if ausentes or not completa:
+            base.com_erro.anotar(linha, completa)
+        if ausentes:
             base.inconsistencias.append(Inconsistencia(ausentes, "removida da base", linha))
             continue
         if vencimento is None:
@@ -101,7 +118,6 @@ def tratar_vic(
             base.sem_baixa += 1
             base.sem_baixa_sem_zeros += cpf not in sem_baixa
             continue
-        completa = all(linha[p].strip() for p in campos_da_chave)
         if completa and chave in vistas:
             base.repetidas.add(chave)
             base.inconsistencias.append(Inconsistencia(CHAVE_REPETIDA, "mantida na base", linha))
