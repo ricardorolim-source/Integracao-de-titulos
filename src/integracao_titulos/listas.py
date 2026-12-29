@@ -89,10 +89,13 @@ def ler_regras(
     ambiente: Ambiente,
     desconhecida: str | None = None,
     data_do_nome: DataDoNome | None = None,
+    vazia: str | None = None,
+    aceitar_sem_clientes: bool = False,
 ) -> RegrasLidas:
     """Lê todas as linhas da planilha mais nova, separadas pela regra.
 
-    Uma regra que não está em `regras` vale como `desconhecida` ou, sem ela, é recusada.
+    Uma regra que não está em `regras` vale como `desconhecida` ou, sem ela, é recusada. O mesmo para a linha
+    sem regra, que vale como `vazia`.
 
     Um documento completo com dígito verificador errado vale como está, e a linha é anotada.
     """
@@ -100,14 +103,14 @@ def ler_regras(
     nomes = {_comparavel(r): r for r in regras}
     documentos: dict[str, set[str]] = {r: set() for r in regras}
     duvidosas = []
-    for numero, possiveis, regra in _ler_clientes(dados, nome, lista, ambiente, None):
+    for numero, possiveis, regra in _ler_clientes(dados, nome, lista, ambiente, None, vazia is not None):
         if not _algum_valido(possiveis):
             duvidosas.append(numero)
-        escolhida = nomes.get(regra, desconhecida)
+        escolhida = nomes.get(regra, desconhecida) if regra else vazia
         if escolhida is None:
             raise _invalida(nome, f"há uma regra desconhecida; só valem {' e '.join(regras)}.")
         documentos[escolhida].update(possiveis)
-    if not any(documentos.values()):
+    if not any(documentos.values()) and not aceitar_sem_clientes:
         raise ErroOperacao("LISTA_SEM_CLIENTES", f"{nome}: a planilha não tem nenhum cliente.")
     return RegrasLidas(
         nome,
@@ -162,7 +165,12 @@ def _data_do_nome(nome: str) -> date | None:
 
 
 def _ler_clientes(
-    dados: bytes, nome: str, lista: ListaExclusao, ambiente: Ambiente, regras: frozenset[str] | None
+    dados: bytes,
+    nome: str,
+    lista: ListaExclusao,
+    ambiente: Ambiente,
+    regras: frozenset[str] | None,
+    sem_regra: bool = False,
 ) -> list[tuple[int, tuple[str, ...], str]]:
     """Número, documentos possíveis e regra de cada linha.
 
@@ -177,7 +185,7 @@ def _ler_clientes(
             raise _invalida(nome, "não tem a aba indicada no layout, ou tem várias e o layout não diz qual.")
         aba = livro[escolhida]
         aba.reset_dimensions()
-        return _clientes_da_aba(aba, nome, lista, regras)
+        return _clientes_da_aba(aba, nome, lista, regras, sem_regra)
     except ErroOperacao:
         raise
     except ErroArquivo as erro:
@@ -191,6 +199,7 @@ def _clientes_da_aba(
     nome: str,
     lista: ListaExclusao,
     regras: frozenset[str] | None,
+    sem_regra: bool = False,
 ) -> list[tuple[int, tuple[str, ...], str]]:
     linhas = aba.iter_rows()
     titulos = [_comparavel(_texto(c)) for c in next(linhas, ())]
@@ -201,9 +210,10 @@ def _clientes_da_aba(
             raise _invalida(nome, f"tem mais de {MAXIMO_LINHAS} linhas.")
         documento, regra = (_texto(linha[p]) if p < len(linha) else "" for p in posicoes)
         if not regra:
-            if any(c.value is not None for c in linha):
+            if all(c.value is None for c in linha) or (sem_regra and not documento and _em_branco(linha)):
+                continue
+            if not sem_regra:
                 raise _invalida(nome, f"linha {numero} está sem valor na coluna '{lista.coluna_regra}'.")
-            continue
         if regras is not None and _comparavel(regra) not in regras:
             continue
         possiveis = documentos_possiveis(documento)
@@ -211,6 +221,10 @@ def _clientes_da_aba(
             raise _invalida(nome, f"o CPF/CNPJ da linha {numero} está vazio ou é inválido.")
         clientes.append((numero, possiveis, _comparavel(regra)))
     return clientes
+
+
+def _em_branco(linha: Sequence) -> bool:
+    return not any(_texto(c) for c in linha)
 
 
 def _algum_valido(documentos: Sequence[str]) -> bool:

@@ -150,7 +150,7 @@ class ArquivosGerados(Modelo):
     nomes_gerados: dict[str, Texto] = NOMES_GERADOS
     separar_judicial: bool = True
     nome_extra: NomeCurto = "1_extra"
-    nome_judicial: NomeCurto = "2_jud"
+    nome_judicial: str = Field(default="2_jud", pattern=r"^([A-Za-z0-9][A-Za-z0-9_-]{0,29})?$")
     data_nos_nomes: DataNoNome = "dd_mm_aa"
     delimitador_saida: DelimitadorComum = ";"
     codificacao_saida: Literal["utf-8-sig", "utf-8", "cp1252"] = "utf-8-sig"
@@ -171,6 +171,12 @@ class ArquivosGerados(Modelo):
                     "{cliente}, {campanha}, {data} ou {base}"
                 )
         return nomes
+
+    @model_validator(mode="after")
+    def _com_nome(self) -> "ArquivosGerados":
+        if self.separar_judicial and not self.nome_judicial:
+            raise ValueError("para separar os judiciais, falta o texto de {campanha} deles")
+        return self
 
     @property
     def campanhas(self) -> tuple[str, ...]:

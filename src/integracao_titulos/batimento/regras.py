@@ -74,6 +74,12 @@ def decidir(
     else:  # o que está na base fica, por mais recente que seja
         continuam = frozenset(a.chave for a in cobraveis)
     # Sem a data do aging não dá para dizer que a parcela é recente.
+    # Quem fez acordo já está pagando: uma parcela nova o cobraria de novo.
+    com_acordo_aberto = (
+        {a.chave for a in abertas if na_lista(a.cpf, listas.acordos or frozenset(), zeros)}
+        if regras.etapas.acordo_impede_inclusao
+        else set()
+    )
     sem_aging = {a.chave for a in cobraveis if a.aging is None}
     ficam = _nao_devolver(listas, regras)
     candidatas = [
@@ -94,7 +100,9 @@ def decidir(
     devolver, devolver_com_erro = (
         [t for t in titulos if not segurados.segura(t)] for titulos in (devolucao, com_erro)
     )
-    inclusao = pode_cobrar - chaves_em_aberto - sem_documento - chave_incompleta - a_vencer
+    inclusao = (
+        pode_cobrar - chaves_em_aberto - sem_documento - chave_incompleta - a_vencer - com_acordo_aberto
+    )
     return Decisao(
         pode_cobrar=pode_cobrar,
         inclusao=inclusao,
@@ -122,7 +130,11 @@ def _cobraveis(
 ) -> list[Aberta]:
     """Passos 7 e 8, sem olhar o atraso: o que não virou acordo, de quem não está na blacklist."""
     bloqueados, zeros = listas.blacklist, regras.blacklist.completar_zeros
-    return [a for a in abertas if a.chave not in com_acordo and not na_lista(a.cpf, bloqueados, zeros)]
+    return [
+        a
+        for a in abertas
+        if not a.repetida and a.chave not in com_acordo and not na_lista(a.cpf, bloqueados, zeros)
+    ]
 
 
 def _mais_antigas(
@@ -141,10 +153,11 @@ def _pode_cobrar(
     cobraveis: Iterable[Aberta], mais_antigas: Mapping[str, date], dia: date, regras: RegrasBatimento
 ) -> frozenset[str]:
     """Passos 9 e 10. Sem a data do aging, a parcela não entra, mesmo com outras do cliente em atraso."""
-    cobranca, limite = regras.cobranca, dia - timedelta(days=regras.cobranca.dias_incluir)
+    cobranca = regras.cobranca
     com_data = [a for a in cobraveis if a.aging is not None]
     if not cobranca.aging_inclusao:
         return frozenset(a.chave for a in com_data)
+    limite = dia - timedelta(days=cobranca.dias_incluir)
     if cobranca.conta_atraso == "por_parcela":
         return frozenset(a.chave for a in com_data if a.aging <= limite)
     return frozenset(a.chave for a in com_data if mais_antigas[a.cpf] <= limite)

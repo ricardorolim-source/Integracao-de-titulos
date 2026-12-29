@@ -12,7 +12,18 @@ from typing import NamedTuple
 from ..erros import ErroOperacao
 from .colunas import CONTRATO, M, V
 from .parametros import VENCIMENTO, RegrasBatimento
-from .valores import data_br, digitos, ler_data, ler_valor, maiusculas, tipo_parcela, valor_vic
+from .parametros_chave import letra_da_repetida
+from .preparo import filtro_da_base
+from .valores import (
+    data_br,
+    digitos,
+    documento_valido,
+    ler_data,
+    ler_valor,
+    maiusculas,
+    tipo_parcela,
+    valor_vic,
+)
 
 LINHAS_DO_EXCEL = 1_048_576
 
@@ -23,6 +34,7 @@ class Aberta(NamedTuple):
     vencimento: date
     aging: date | None  # desde quando conta o atraso; None: não dá para saber, e ela não entra nem volta
     chave_completa: bool = True
+    repetida: bool = False  # as regras não dizem qual das iguais é a certa: não é cobrada
 
 
 class Inconsistencia(NamedTuple):
@@ -61,6 +73,8 @@ class BaseVic:
     datas_invalidas: list[int] = field(default_factory=list)
     sem_aging: int = 0  # em aberto, sem a data de que as regras contam o atraso
     aging_pelo_vencimento: int = 0  # sem essa data, as que as regras mandam contar do vencimento
+    fora_do_filtro: int = 0
+    linhas_recusadas: int = 0  # com documento ou valor que as regras não aceitam
     datas_retiradas: int = 0  # as inválidas, se as regras mandam só tirar a linha
     sem_empreendimento: Counter[str] = field(default_factory=Counter)  # empresa: parcelas em aberto
 
@@ -101,19 +115,27 @@ def tratar_vic(
     textos, zeros = regras.conteudo, regras.blacklist.completar_zeros
     removida, mantida = textos.texto("linha_removida"), textos.texto("linha_mantida")
     exigidas = [(V[c], textos.texto_vazia(c)) for c in problemas.colunas_exigidas]
-    revisar_linha = _revisor(regras)
-    tipos = frozenset(cobranca.tipos_cobrados)
-    campos_da_chave = [V[c] for c in regras.chave.chave_campos]
+    revisar_linha, fica = _revisor(regras), filtro_da_base(regras)
     vistas: set[str] = set()
+    vezes: Counter[str] = Counter()
     for bruta in linhas:
         base.lidas += 1
-        linha, vencimento = _tratar_linha(bruta, regras, data_base)
+        linha, vencimento, completa = _tratar_linha(bruta, regras, data_base)
+        if completa and problemas.parcela_repetida == "letras":
+            # Antes de tirar qualquer linha: a letra vem da ordem no arquivo.
+            vezes[linha[V["CHAVE"]]] += 1
+            if (vez := vezes[linha[V["CHAVE"]]]) > 1:
+                linha[V["CHAVE"]] += letra_da_repetida(vez)
+        if not fica(bruta):
+            base.fora_do_filtro += 1
+            continue
         chave, cpf = linha[V["CHAVE"]], linha[V["CPFCNPJ_LIMPO"]]
-        completa = all(linha[p].strip() for p in campos_da_chave)
         ausentes = " ".join(texto for p, texto in exigidas if not linha[p].strip())
         if vencimento is None and not ausentes and problemas.vencimento_invalido == "retirar":
             ausentes = textos.texto("vencimento_invalido")
             base.datas_retiradas += 1
+        if not ausentes and (ausentes := _motivo_para_sair(linha, regras)):
+            base.linhas_recusadas += 1
         if problemas.segurar_titulo and (ausentes or not completa):
             base.com_erro.anotar(linha, completa)
         if ausentes:
@@ -135,21 +157,28 @@ def tratar_vic(
                     f"A base do cliente tem parcela repetida (registro {base.lidas}). Peça a correção.",
                 )
             base.repetidas.add(chave)
+            if problemas.parcela_repetida == "nenhuma_delas":
+                _contar_atraso_da_repetida(linha, vencimento, regras, base)
             base.inconsistencias.append(
-                Inconsistencia(textos.texto("chave_repetida"), mantida, linha, repetida=True)
+                Inconsistencia(
+                    textos.texto("chave_repetida"),
+                    removida if problemas.parcela_repetida == "nenhuma_delas" else mantida,
+                    linha,
+                    repetida=True,
+                )
             )
             continue
         vistas.add(chave)
         revisar = revisar_linha(linha, completa)
-        if not tipos or tipo_parcela(linha[V["TIPO_PARCELA"]]) in tipos:
+        if cobranca.cobra(tipo_parcela(linha[V["TIPO_PARCELA"]])):
             situacao = maiusculas(linha[V["STATUS_TITULO"]])
-            if situacao in cobranca.situacoes_aberto:
+            if cobranca.em_aberto(situacao):
                 aging = _inicio_do_aging(linha, vencimento, regras, base)
                 if aging is None:
                     revisar = f"{revisar} {cobranca.texto_sem_aging}".strip()
                 base.abertas.append(Aberta(chave, cpf, vencimento, aging, completa))
                 _anotar_sem_empreendimento(linha[V["COLIGADA"]], regras, base)
-            elif completa and situacao in cobranca.situacoes_pago:
+            elif completa and cobranca.paga(situacao):
                 base.pagas[chave] = cpf
         if revisar:
             base.inconsistencias.append(Inconsistencia(revisar, mantida, linha))
@@ -166,8 +195,44 @@ def tratar_vic(
         raise ErroOperacao(
             "BASE_CORTADA", "A base do cliente parece ter sido cortada pelo Excel. Use o original."
         )
+    if problemas.parcela_repetida == "nenhuma_delas":
+        _tirar_repetidas(base, regras)
     if not base.tratadas:
         raise ErroOperacao("BASE_VAZIA", "A base do cliente não tem nenhuma parcela aproveitável.")
+
+
+def _motivo_para_sair(linha: list[str], regras: RegrasBatimento) -> str:
+    """Por que a linha sai da base, se as regras não aceitam documento errado ou valor sem dívida."""
+    problemas, textos, motivos = regras.problemas, regras.conteudo, []
+    if regras.cobranca.paga(maiusculas(linha[V["STATUS_TITULO"]])):
+        return ""  # a paga vem com valor zero, e sem ela a baixa não sairia
+    if problemas.documento_invalido == "retirar" and not documento_valido(linha[V["CPFCNPJ_LIMPO"]]):
+        motivos.append(textos.texto("documento_incompleto"))
+    if problemas.valor_invalido == "retirar":
+        valor = valor_vic(linha[V["VALOR"]])
+        if valor is None or valor.startswith("-") or not valor.strip("0,"):
+            motivos.append(textos.texto("valor_invalido"))
+    return " ".join(motivos)
+
+
+def _contar_atraso_da_repetida(
+    linha: list[str], vencimento: date, regras: RegrasBatimento, base: BaseVic
+) -> None:
+    """Se está em aberto, conta no atraso do cliente, venha antes ou depois da outra igual."""
+    if not regras.cobranca.cobra(tipo_parcela(linha[V["TIPO_PARCELA"]])):
+        return
+    if regras.cobranca.em_aberto(maiusculas(linha[V["STATUS_TITULO"]])):
+        aging = _inicio_do_aging(linha, vencimento, regras, base)
+        base.abertas.append(Aberta(linha[V["CHAVE"]], linha[V["CPFCNPJ_LIMPO"]], vencimento, aging))
+
+
+def _tirar_repetidas(base: BaseVic, regras: RegrasBatimento) -> None:
+    """Sem saber qual é a certa, nenhuma das iguais é cobrada nem baixada."""
+    # Continua na lista, porque ainda conta no atraso do cliente.
+    base.abertas = [a._replace(repetida=True) if a.chave in base.repetidas else a for a in base.abertas]
+    base.pagas = {chave: cpf for chave, cpf in base.pagas.items() if chave not in base.repetidas}
+    if regras.problemas.segurar_titulo:
+        base.com_erro.chaves |= base.repetidas
 
 
 def _inicio_do_aging(
@@ -207,27 +272,33 @@ def _anotar_sem_empreendimento(empresa: str, regras: RegrasBatimento, base: Base
         base.sem_empreendimento[empresa] += 1
 
 
-def _tratar_linha(bruta: list[str], regras: RegrasBatimento, data_base: str) -> tuple[list[str], date | None]:
+def _tratar_linha(
+    bruta: list[str], regras: RegrasBatimento, data_base: str
+) -> tuple[list[str], date | None, bool]:
+    """A linha tratada, o vencimento e se a chave está completa."""
     linha = list(bruta)
     for posicao in _posicoes(regras.base.colunas_maiusculas):
         linha[posicao] = maiusculas(linha[posicao])
+    # Do texto do arquivo, antes de a data e o valor mudarem de formato.
+    convertidas = regras.chave.convertidas(linha, regras.base.formato_data, regras.base.formato_valor)
     vencimento = ler_data(linha[V["VENCIMENTO"]], regras.base.formato_data)
     if vencimento is not None:
         linha[V["VENCIMENTO"]] = vencimento.isoformat()
     linha[V["VALOR"]] = _tratar_valor(linha[V["VALOR"]], regras)
     residencial, comercial, celular = (digitos(linha[V[c]]) for c in TELEFONES)
     coligada = linha[V["COLIGADA"]]
+    chave, completa = regras.chave.montar(linha, convertidas)
     linha += (
         regras.empreendimentos.procurar(maiusculas(coligada)) or coligada,
         data_base,
-        regras.chave.chave_separador.join(linha[V[c]].strip() for c in regras.chave.chave_campos),
+        chave,
         digitos(linha[V["CPFCNPJ_CLIENTE"]]),
         residencial,
         comercial,
         celular,
         residencial or comercial or celular,
     )
-    return linha, vencimento
+    return linha, vencimento, completa
 
 
 def _tratar_valor(texto: str, regras: RegrasBatimento) -> str:
@@ -248,12 +319,12 @@ def _posicoes(colunas: tuple[str, ...]) -> tuple[int, ...]:
 
 def _revisor(regras: RegrasBatimento) -> Callable[[list[str], bool], str]:
     """Diz o que o cliente precisa corrigir numa linha que continua no batimento (seção 4 do guia)."""
-    textos = regras.conteudo
+    textos, da_base = regras.conteudo, regras.colunas_do_cliente
     avisadas = [
         (V[c], textos.texto_vazia(c))
         for c in regras.problemas.colunas_avisadas
         # Não ter a coluna não é um erro de cada parcela.
-        if c in regras.base.colunas_base
+        if c in da_base
     ]
 
     def revisar(linha: list[str], chave_completa: bool) -> str:
@@ -313,7 +384,8 @@ def _ler_titulo(bruta: list[str], numero: int, regras: RegrasBatimento) -> Titul
     if situacao not in aceitas:
         if do_max.outra_situacao_max == "ignorar":
             return None
-        raise _max_invalido(f"só pode ter títulos {' e '.join(aceitas)}", numero)
+        if do_max.outra_situacao_max == "parar":
+            raise _max_invalido(f"só pode ter títulos {' e '.join(aceitas)}", numero)
     vencimento = ler_data(linha[M["VENCIMENTO"]], regras.max.formato_data)
     valor = ler_valor(linha[M["VALOR"]], regras.max.formato_valor)
     cpf = digitos(linha[M["CPFCNPJ_CLIENTE"]])

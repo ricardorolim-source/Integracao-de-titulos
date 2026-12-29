@@ -68,7 +68,7 @@ def saidas(recursos):
         ({"arquivos_max": []}, "at least 1"),
         ({"arquivos_max": ["../MaxSmart*.csv"]}, "só o nome"),
         ({"arquivos_max": ["C:MaxSmart.csv"]}, "só o nome"),
-        ({"arquivos_base": ["base.xlsx"]}, "terminado em"),
+        ({"arquivos_max": ["base.xlsx"]}, "terminado em"),
         ({"arquivos_acordos": ["A*", "A*"]}, "repetido"),
         ({"pasta_cliente": "input/Vick"}, "caminho completo"),
         ({"pasta_cliente": os.path.abspath("Vick/2026-12-23")}, "sem a do dia"),

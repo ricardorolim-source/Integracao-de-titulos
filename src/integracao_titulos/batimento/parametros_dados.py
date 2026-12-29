@@ -15,8 +15,10 @@ from .valores import maiusculas, tipo_parcela
 class LinhasComProblema(Modelo):
     colunas_exigidas: tuple[Texto, ...] = ("CPFCNPJ_CLIENTE", "VENCIMENTO")
     vencimento_invalido: Literal["parar", "retirar"] = "parar"
-    parcela_repetida: Literal["primeira", "parar"] = "primeira"
+    parcela_repetida: Literal["primeira", "nenhuma_delas", "letras", "parar"] = "primeira"
     colunas_avisadas: tuple[Texto, ...] = ("STATUS_TITULO", "COLIGADA")
+    documento_invalido: Literal["avisar", "retirar"] = "avisar"
+    valor_invalido: Literal["avisar", "retirar"] = "avisar"
     segurar_titulo: bool = True
     segurar_sem_chave: Literal["cliente_e_contrato", "cliente", "contrato", "ninguem"] = "cliente_e_contrato"
 
@@ -36,7 +38,7 @@ class LinhasComProblema(Modelo):
 class TitulosMax(Modelo):
     situacoes_max_aberto: tuple[Texto, ...] = Field(default=("ABERTO",), min_length=1)
     situacoes_max_acordo: tuple[Texto, ...] = ("LIQUIDADO COM ACORDO",)
-    outra_situacao_max: Literal["parar", "ignorar"] = "parar"
+    outra_situacao_max: Literal["parar", "ignorar", "impedir_inclusao"] = "parar"
     prefixos_acordo: tuple[Texto, ...] = ("AC",)
     tipos_acordo: tuple[Texto, ...] = ("ACORDO",)
     parcela_de_acordo: Literal["parar", "ignorar"] = "parar"
@@ -63,6 +65,8 @@ class UsoDaBlacklist(Modelo):
     sem_baixa_sai_da_base: bool = True
     prioridade_blacklist: Literal["sem_baixa", "padrao"] = "sem_baixa"
     regra_desconhecida: Literal["parar", "padrao", "sem_baixa"] = "parar"
+    regra_vazia: Literal["parar", "padrao", "sem_baixa"] = "parar"
+    blacklist_vazia: Literal["parar", "aceitar"] = "parar"
     completar_zeros: bool = True
     blacklist_anterior: bool = True
     dias_blacklist: int = Field(default=7, ge=0, le=3650)

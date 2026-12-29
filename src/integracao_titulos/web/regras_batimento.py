@@ -41,6 +41,7 @@ PROPRIOS = ("nome_nos_arquivos", "cnpj_credor", "observacao_contatos")  # não s
 SECOES = {
     "arquivos": "Arquivos de entrada",
     "base": "Arquivo da base do cliente",
+    "complemento": "Planilha que completa a base",
     "max": "Relatório do MAX",
     "listas": "Listas de clientes",
     "cobranca": "Situações, tipos e aging",
@@ -61,6 +62,10 @@ NOTA_ARQUIVOS = (
     "maiúsculas não importam. O nome da planilha da blacklist fica em Listas de clientes."
 )
 NOTAS = {
+    "complemento": (
+        "Para quando faltam dados na base, como o CPF ou o telefone, e eles vêm em outra planilha ou "
+        f"aba. Só completa o que está vazio. Colunas que o sistema conhece: {', '.join(COLUNAS_BASE)}."
+    ),
     "base": f"Colunas que o sistema conhece: {', '.join(COLUNAS_BASE)}.",
     "max": f"Colunas que o sistema conhece: {', '.join(COLUNAS_MAX)}.",
     "cobranca": (

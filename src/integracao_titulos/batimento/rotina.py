@@ -22,14 +22,17 @@ from .entradas import (
     Entrada,
     com_outro_nome,
     exigir,
+    ler_linhas,
     ler_listas,
     ler_partes,
     listar_nomes,
     localizar,
     resumo_sha256,
 )
-from .parametros import TODOS_OS_CSV, RegrasBatimento
+from .parametros import TODOS_OS_CSV, RegrasBatimento, textos_que_servem
+from .parametros_base import COMPLEMENTO
 from .parametros_saida import EXTRA, FAIXA, JUDICIAL
+from .preparo import Completar, Preparo, filtro_da_base
 from .regras import Decisao, Listas, decidir, separar
 from .saidas import (
     COLUNAS_MAX_INCONSISTENCIAS,
@@ -313,12 +316,16 @@ def _gerar(
 
     avisar("Tratando a base do cliente. É a etapa mais demorada.")
     base_vic = BaseVic()
-    campos_da_chave = [V[c] for c in regras.chave.chave_campos]
+    preparo = Preparo(regras, ler_complemento(achadas, regras))
+
+    fica = filtro_da_base(regras)
 
     def chave_da_base(linha: list[str]) -> tuple[str, str]:
-        partes = [linha[p].strip() for p in campos_da_chave]
-        chave = regras.chave.chave_separador.join(partes) if all(partes) else ""
-        return chave, maiusculas(linha[V["STATUS_TITULO"]])
+        if not fica(linha):
+            return "", ""  # o tratamento vai tirá-la: não é repetição
+        convertidas = regras.chave.convertidas(linha, regras.base.formato_data, regras.base.formato_valor)
+        chave, completa = regras.chave.montar(linha, convertidas)
+        return chave if completa else "", maiusculas(linha[V["STATUS_TITULO"]])
 
     linhas_vic = ler_partes(
         achadas[nome_base],
@@ -327,6 +334,7 @@ def _gerar(
         chave_da_base,
         repetidas,
         regras.arquivos.repeticao_entre_partes,
+        preparo,
     )
     with _dizer_a_ordem(achadas[nome_base]):
         gravador.gravar(
@@ -335,6 +343,9 @@ def _gerar(
             tratar_vic(linhas_vic, listas.sem_baixa, dia, base_vic, regras),
         )
 
+    if da_base_e_do_max := preparo.judiciais | _judiciais_do_max(base_max, regras):
+        listas = replace(listas, judiciais=listas.judiciais | da_base_e_do_max)
+    sem_judicial = regras.etapas.usar_judicial and not listas.judiciais
     avisar("Comparando a base do cliente com o MAX.")
     decisao = decidir(base_vic.abertas, base_vic.pagas, base_max, listas, dia, regras, base_vic.com_erro)
     variacao = _comparar_com_o_anterior(
@@ -361,7 +372,15 @@ def _gerar(
             "Blacklist: CPF/CNPJ com dígito verificador errado nas linhas "
             f"{', '.join(map(str, blacklist.duvidosas))}. Corrija, ou o cliente certo pode ser cobrado."
         )
-    avisos += _avisos_das_bases(base_vic, base_max)
+    if blacklist and not any(blacklist.documentos.values()):
+        avisos.append(
+            "A planilha da blacklist não tem nenhum cliente, e as regras aceitam. Confira se é isso."
+        )
+    if sem_judicial and not regras.listas.judicial_em_arquivo:
+        avisos.append(
+            "Nenhum cliente judicial foi achado na base nem no MAX. Confira as regras dos judiciais."
+        )
+    avisos += _avisos_do_preparo(preparo) + _avisos_das_bases(base_vic, base_max)
     if base_vic.sem_aging:
         avisos.append(
             f"{base_vic.sem_aging} parcela(s) em aberto sem data válida em {regras.cobranca.aging_desde}, de "
@@ -399,7 +418,7 @@ def _gerar(
                 f"Pasta {da_pasta}: foram juntados {listar_nomes([p.nome for p in partes])}. Se é isso, diga "
                 "os nomes dos arquivos nas regras."
             )
-        if outros := com_outro_nome(raiz / da_pasta, regras.nomes_aceitos(nome)):
+        if outros := com_outro_nome(raiz / da_pasta, regras.nomes_aceitos(nome), regras.formato_de(nome)):
             avisos.append(
                 f"Pasta {da_pasta}: {listar_nomes(outros)} não foi usado, porque o nome não está nas regras."
             )
@@ -415,6 +434,36 @@ def _gerar(
         entradas |= {"blacklist": {"arquivo": blacklist.arquivo, "sha256": blacklist.sha256}}
     desligadas = [rotulo for etapa, rotulo in ETAPAS.items() if not getattr(regras.etapas, etapa)]
     return Resumo(dia.isoformat(), entradas, numeros, avisos, gravador.arquivos, desligadas=desligadas)
+
+
+def ler_complemento(achadas: Mapping[str, list[Entrada]], regras: RegrasBatimento) -> Completar | None:
+    partes = regras.complemento
+    if not partes.usar_complemento:
+        return None
+    layout = partes.layout(regras.base)
+    colunas = {**partes.ligacao_complemento, **partes.colunas_complemento}
+
+    def linhas() -> Iterator[list[str]]:
+        for entrada in achadas[COMPLEMENTO if regras.complemento_na_pasta else regras.base.pasta_base]:
+            lidas = ler_linhas(entrada, layout, colunas)
+            next(lidas)
+            yield from lidas
+
+    return Completar.ler(linhas(), regras)
+
+
+def _judiciais_do_max(base: BaseMax, regras: RegrasBatimento) -> set[str]:
+    """Quem já tem título numa campanha judicial."""
+    e_judicial = textos_que_servem(regras.listas.campanhas_judiciais if regras.etapas.usar_judicial else ())
+    return {t.cpf for t in (*base.titulos, *base.com_erro) if e_judicial(maiusculas(t.linha[M["CAMPANHA"]]))}
+
+
+def _avisos_do_preparo(preparo: Preparo) -> list[str]:
+    textos = {
+        "sem_complemento": "{} linha(s) da base não foram achadas na planilha que a completa.",
+        "documentos_completados": "{} CPF/CNPJ da base vieram sem os zeros da frente e foram completados.",
+    }
+    return [texto.format(preparo.numeros[nome]) for nome, texto in textos.items() if preparo.numeros[nome]]
 
 
 def _avisos_dos_segurados(seguradas: int, linhas_sem_titulo: int) -> list[str]:
@@ -442,6 +491,13 @@ def _avisos_das_bases(vic: BaseVic, base_max: BaseMax) -> list[str]:
         avisos.append(
             f"{base_max.ignorados} título(s) do MAX, de acordo ou em outra situação, foram ignorados, como "
             "mandam as regras."
+        )
+    if vic.fora_do_filtro:
+        avisos.append(f"{vic.fora_do_filtro} linha(s) da base ficaram de fora pelo filtro das regras.")
+    if vic.linhas_recusadas:
+        avisos.append(
+            f"{vic.linhas_recusadas} linha(s) da base com documento ou valor inválido foram retiradas, como "
+            "mandam as regras. Veja as inconsistências."
         )
     if vic.datas_retiradas:
         avisos.append(
@@ -491,13 +547,22 @@ def _localizar_entradas(
 
     def achar(nome: str, confirmar: bool = False) -> list[Entrada]:
         pasta = raiz / regras.pasta_de(nome)
-        return localizar(pasta, dia, limite, confirmar, regras.nomes_aceitos(nome), formato)
+        return localizar(
+            pasta,
+            dia,
+            limite,
+            confirmar,
+            regras.nomes_aceitos(nome),
+            formato,
+            regras.formato_de(nome),
+            ambiente.limites.xlsx_descompactado,
+        )
 
     # A confirmação vale só para a base do cliente, a única que pode chegar sem data no nome.
     base_de_outro_dia = opcoes.confirmar_data or not regras.arquivos.exigir_dia_da_base
     achadas = {
         nome: exigir(
-            achar(nome, base_de_outro_dia and nome == base),
+            achar(nome, base_de_outro_dia and nome in (base, COMPLEMENTO)),
             raiz / regras.pasta_de(nome),
             regras.nomes_aceitos(nome),
         )
@@ -544,6 +609,8 @@ def _ler_blacklist(ambiente: Ambiente, dia: date, regras: RegrasBatimento) -> tu
             ambiente,
             desconhecida.get(uso.regra_desconhecida),
             lambda nome: data_do_nome(nome, uso.data_na_blacklist),
+            desconhecida.get(uso.regra_vazia),
+            uso.blacklist_vazia == "aceitar",
         )
         if anterior == dia:
             return lida, 0
@@ -584,7 +651,14 @@ def _conferir(
     """Avisos e arquivos retidos (passos 21 e 23)."""
     avisos, etapas, limite = [], regras.etapas, regras.limites.limite_sem_autorizacao
     retidos = {nome for nome in ("inclusao", "devolucao") if not getattr(etapas, nome)}
-    if regras.usa_acordos and listas.acordos is None:
+    sem_acordos = regras.usa_acordos and listas.acordos is None
+    if sem_acordos and etapas.inclusao and etapas.acordo_impede_inclusao:
+        retidos.add("inclusao")
+        avisos.append(
+            "Falta a lista de clientes com acordo aberto, ou ela veio vazia (pasta acordos). A inclusão não "
+            f"foi gerada, para não cobrar de novo quem está pagando; há {len(decisao.inclusao)} parcela(s)."
+        )
+    if sem_acordos and etapas.devolucao and etapas.acordo_impede_devolucao:
         avisos.append(
             "Falta a lista de clientes com acordo aberto, ou ela veio vazia (pasta acordos). A "
             "devolução não foi gerada; "

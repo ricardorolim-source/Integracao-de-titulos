@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 from itertools import islice
 from typing import Any
 
@@ -23,7 +24,9 @@ from ..modelos import IntegracaoBatimento, IntegracaoRegrasBatimento, agora
 from .colunas import COLUNAS_BASE, COLUNAS_MAX, M, V
 from .entradas import Entrada, ler_documentos, ler_linhas, localizar
 from .parametros import ArquivoCsv, RegrasBatimento, regras_da_vic, valores_iniciais
-from .rotina import dias_com_entrada, na_pasta_do_cliente
+from .parametros_base import COMPLEMENTO
+from .preparo import Completar, Preparo
+from .rotina import dias_com_entrada, ler_complemento, na_pasta_do_cliente
 from .valores import ler_data, ler_valor, maiusculas, tipo_parcela
 
 RASCUNHO = 0
@@ -287,8 +290,20 @@ def conferir_com_arquivos(ambiente: Ambiente, regras: RegrasBatimento) -> list[t
         return [("Pasta do cliente", False, erro.mensagem)]
     colunas_base = {c: regras.base.colunas_base.get(c, "") for c in COLUNAS_BASE}
     colunas_max = {c: regras.max.colunas_max.get(c, "") for c in COLUNAS_MAX}
+
+    def completar() -> Completar | None:
+        """Sem ela, a base pareceria não ter as colunas que vêm da outra planilha."""
+        if not regras.complemento.usar_complemento:
+            return None
+        onde = COMPLEMENTO if regras.complemento_na_pasta else regras.base.pasta_base
+        if not (achadas := _mais_recentes(ambiente, onde, regras)):
+            raise ErroOperacao("ENTRADA_AUSENTE", "Falta a planilha que completa a base.")
+        return ler_complemento({onde: achadas}, regras)
+
     leituras = {
-        regras.base.pasta_base: lambda e: _conferir_csv(e, regras, regras.base, colunas_base, _contar_base),
+        regras.base.pasta_base: lambda e: _conferir_csv(
+            e, regras, regras.base, colunas_base, partial(_contar_base, completar=completar())
+        ),
         "max": lambda e: _conferir_csv(e, regras, regras.max, colunas_max, _contar_max),
         "judicial": lambda e: _conferir_lista(e, regras),
         "acordos": lambda e: _conferir_lista(e, regras),
@@ -347,23 +362,27 @@ def _mais_recentes(ambiente: Ambiente, entrada: str, regras: RegrasBatimento) ->
             True,
             regras.nomes_aceitos(entrada),
             regras.arquivos.data_nos_arquivos,
+            regras.formato_de(entrada),
+            ambiente.limites.xlsx_descompactado,
         ):
             return achadas
     return []
 
 
-def _contar_base(linhas: Iterator[list[str]], regras: RegrasBatimento) -> tuple[int, dict[str, int]]:
-    situacoes = {*regras.cobranca.situacoes_aberto, *regras.cobranca.situacoes_pago}
+def _contar_base(
+    linhas: Iterator[list[str]], regras: RegrasBatimento, completar: Completar | None = None
+) -> tuple[int, dict[str, int]]:
+    cobranca, preparar = regras.cobranca, Preparo(regras, completar)
     lidas = sem_data = sem_valor = outra_situacao = cobradas = sem_aging = 0
     aging = V[regras.cobranca.aging_desde] if regras.cobranca.usa_aging else V["VENCIMENTO"]
-    for linha in linhas:
+    for linha in map(preparar, linhas):
         lidas += 1
         sem_data += ler_data(linha[V["VENCIMENTO"]], regras.base.formato_data) is None
         sem_aging += ler_data(linha[aging], regras.base.formato_data) is None
         sem_valor += ler_valor(linha[V["VALOR"]], regras.base.formato_valor) is None
-        outra_situacao += maiusculas(linha[V["STATUS_TITULO"]]) not in situacoes
-        tipos = regras.cobranca.tipos_cobrados
-        cobradas += not tipos or tipo_parcela(linha[V["TIPO_PARCELA"]]) in tipos
+        situacao = maiusculas(linha[V["STATUS_TITULO"]])
+        outra_situacao += not (cobranca.em_aberto(situacao) or cobranca.paga(situacao))
+        cobradas += cobranca.cobra(tipo_parcela(linha[V["TIPO_PARCELA"]]))
     problemas = {
         "com vencimento que não segue o formato": sem_data,
         "com data do aging que não segue o formato": sem_aging if aging != V["VENCIMENTO"] else 0,
