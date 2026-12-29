@@ -6,7 +6,6 @@ Na dúvida, para: um arquivo de outro dia ou pela metade faria baixar ou devolve
 import csv
 import hashlib
 import io
-import re
 import sys
 import zipfile
 import zlib
@@ -19,16 +18,15 @@ from pathlib import Path
 
 from ..erros import ErroOperacao
 from ..parsers.texto import TAMANHO_MAXIMO_CELULA, LinhasJuntadas
-from .parametros import TODOS_OS_CSV, ArquivoCsv, aceita_nome
+from .campos import data_do_nome
+from .parametros import TODOS_OS_CSV, ArquivoCsv, ListasClientes, aceita_nome
 from .tratamento import LINHAS_DO_EXCEL
 from .valores import digitos
 
-DATA_NO_NOME = re.compile(r"_([0-9]{2})_([0-9]{2})_([0-9]{2})(?![0-9])")
 BLOCO = 1024 * 1024
 EXTENSOES = (".csv", ".zip")
 DO_WINDOWS = ("thumbs.db", "desktop.ini")
 NOMES_NA_MENSAGEM = 5
-REPETICAO_ENTRE_PARTES = 0.01  # do menor arquivo; a base da VIC repete 0,005% dentro de um só
 
 
 @dataclass(frozen=True)
@@ -37,6 +35,7 @@ class Entrada:
 
     caminho: Path
     interno: str | None = None
+    formato_data: str = "dd_mm_aa"  # a data no nome; "nenhuma_data" se ele não diz o dia
 
     @property
     def nome(self) -> str:
@@ -44,14 +43,11 @@ class Entrada:
 
     @property
     def data_no_nome(self) -> date | None:
-        for nome in (self.interno, self.nome):
-            if nome and (achada := DATA_NO_NOME.search(nome)):
-                dia, mes, ano = map(int, achada.groups())
-                try:
-                    return date(2000 + ano, mes, dia)
-                except ValueError:
-                    return None
-        return None
+        if self.formato_data == "nenhuma_data":
+            return None
+        return data_do_nome(self.interno or "", self.formato_data) or data_do_nome(
+            self.nome, self.formato_data
+        )
 
     @property
     def data_do_arquivo(self) -> date:
@@ -65,18 +61,18 @@ def _na_pasta(pasta: Path) -> list[Path]:
     return [p for p in sorted(pasta.iterdir()) if p.is_file() and not p.name.startswith(("~$", "."))]
 
 
-def _listar(pasta: Path, limite: int, nomes: tuple[str, ...]) -> list[Entrada]:
+def _listar(pasta: Path, limite: int, nomes: tuple[str, ...], formato_data: str) -> list[Entrada]:
     achadas = []
     for caminho in _na_pasta(pasta):
         extensao = caminho.suffix.lower()
         if extensao not in EXTENSOES or not aceita_nome(caminho.name, nomes):
             continue
         if extensao == ".zip":
-            achadas.append(Entrada(caminho, _csv_do_zip(caminho, limite)))
+            achadas.append(Entrada(caminho, _csv_do_zip(caminho, limite), formato_data))
             continue
         if caminho.stat().st_size > limite:
             raise _invalida(caminho.name, "passa do limite de tamanho (INTEG_MAX_ARQUIVO_MB).")
-        achadas.append(Entrada(caminho))
+        achadas.append(Entrada(caminho, None, formato_data))
     return achadas
 
 
@@ -101,14 +97,20 @@ def _csv_do_zip(caminho: Path, limite: int) -> str:
 
 
 def localizar(
-    pasta: Path, dia: date, limite: int, confirmar_data: bool = False, nomes: tuple[str, ...] = TODOS_OS_CSV
+    pasta: Path,
+    dia: date,
+    limite: int,
+    confirmar_data: bool = False,
+    nomes: tuple[str, ...] = TODOS_OS_CSV,
+    formato_data: str = "dd_mm_aa",
 ) -> list[Entrada]:
     """Os arquivos do dia com um dos `nomes`, sem as cópias iguais. Vazio se a pasta não tem nenhum.
 
-    Vale a data do nome (_dd_mm_aa). Sem data no nome, vale a do arquivo, que `confirmar_data` dispensa.
+    Vale a data do nome, em `formato_data`. Sem ela, vale a do arquivo, que `confirmar_data` dispensa.
     Se são vários, são partes da mesma entrada: na dúvida sobre alguma, para.
     """
-    achadas = _listar(pasta, limite, nomes)
+    achadas = _listar(pasta, limite, nomes, formato_data)
+    como = "" if formato_data == "nenhuma_data" else f", ou acerte a data no nome ({formato_data})"
     if not achadas:
         if outros := [p.name for p in _na_pasta(pasta) if p.name.casefold() not in DO_WINDOWS]:
             raise ErroOperacao(
@@ -135,14 +137,13 @@ def localizar(
         raise ErroOperacao(
             "ENTRADA_DE_OUTRO_DIA",
             f"Na pasta '{pasta.name}', há arquivo que não é ou pode não ser de {dia:%d/%m/%Y}: "
-            f"{listar_nomes(sobrando)}. Retire o que não for do dia, ou acerte a data no nome (_dd_mm_aa).",
+            f"{listar_nomes(sobrando)}. Retire o que não for do dia{como}.",
         )
     if not datadas and len({e.data_do_arquivo for e in do_dia}) > 1:  # a confirmação aceitaria uma sobra
         raise ErroOperacao(
             "ENTRADA_DE_OUTRO_DIA",
             f"Os arquivos da pasta '{pasta.name}' foram gravados em dias diferentes: "
-            f"{listar_nomes([e.nome for e in do_dia])}. Deixe só os do batimento, ou ponha a data no nome "
-            "(_dd_mm_aa).",
+            f"{listar_nomes([e.nome for e in do_dia])}. Deixe só os do batimento{como}.",
         )
     # CSV e ZIP diferentes, ou o mesmo nome em dois ZIP, são um reenvio: um deles é velho.
     internos = [e.interno for e in do_dia if e.interno is not None]
@@ -276,11 +277,13 @@ def ler_partes(
     colunas: dict[str, str],
     chave_e_situacao: Callable[[list[str]], tuple[str, str]],
     avisos: list[str],
+    repeticao: float,
 ) -> Iterator[list[str]]:
     """As linhas de todos os arquivos, em sequência e sem os cabeçalhos.
 
     Poucas chaves em dois arquivos são repetições comuns, que o tratamento registra: vai um aviso. Muitas, ou
     uma com outra situação, param tudo: seria uma versão velha junto da nova, e não outra parte.
+    `repeticao` é o máximo em comum, em % do menor arquivo.
     """
     de_onde: dict[str, tuple[int, str]] = {}
     tamanhos: list[int] = []
@@ -307,7 +310,7 @@ def ler_partes(
                         )
             yield linha
         for anterior, quantas in em_comum.items():
-            if quantas > min(lidas, tamanhos[anterior]) * REPETICAO_ENTRE_PARTES:
+            if quantas > min(lidas, tamanhos[anterior]) * repeticao / 100:
                 raise ErroOperacao(
                     "ENTRADA_REPETIDA",
                     f"{entradas[anterior].nome} e {entrada.nome} têm {quantas} parcela(s) em comum. Se um "
@@ -322,15 +325,16 @@ def ler_partes(
         tamanhos.append(lidas)
 
 
-def ler_listas(entradas: list[Entrada], colunas: tuple[str, ...]) -> frozenset[str]:
-    """Os clientes de todas as listas. Se uma delas veio vazia, é relatório que falhou: não vale nenhuma."""
-    listas = [ler_documentos(e, colunas) for e in entradas]
-    return frozenset().union(*listas) if all(listas) else frozenset()
+def ler_listas(entradas: list[Entrada], regras: ListasClientes, aceitar_vazia: bool) -> frozenset[str]:
+    """Os clientes de todas as listas. Uma vazia pode ser relatório que falhou: sem aceitar, nenhuma vale."""
+    listas = [ler_documentos(e, regras) for e in entradas]
+    return frozenset().union(*listas) if aceitar_vazia or all(listas) else frozenset()
 
 
-def ler_documentos(entrada: Entrada, colunas: tuple[str, ...]) -> frozenset[str]:
+def ler_documentos(entrada: Entrada, regras: ListasClientes) -> frozenset[str]:
     """CPF/CNPJ, só com números, de uma lista de clientes (judiciais ou com acordo)."""
-    linhas = ler_linhas(entrada)
+    colunas = regras.colunas_documento
+    linhas = ler_linhas(entrada, regras.layout)
     cabecalho = next(linhas)
     posicoes = [cabecalho.index(c) for c in colunas if c in cabecalho]
     if len(posicoes) != 1:

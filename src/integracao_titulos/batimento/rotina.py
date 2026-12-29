@@ -5,7 +5,7 @@ import logging
 import os
 import shutil
 import uuid
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
@@ -16,6 +16,7 @@ from ..configuracao import ListaExclusao
 from ..erros import ErroOperacao
 from ..listas import RegrasLidas, ler_regras
 from ..manutencao import exigir_pasta_permitida, normalizar
+from .campos import data_do_nome
 from .colunas import COLUNAS_BASE, COLUNAS_MAX, COLUNAS_VIC_TRATADA, M, V
 from .entradas import (
     Entrada,
@@ -28,28 +29,22 @@ from .entradas import (
     resumo_sha256,
 )
 from .parametros import TODOS_OS_CSV, RegrasBatimento
-from .regras import Decisao, Listas, decidir
+from .parametros_saida import EXTRA, JUDICIAL
+from .regras import Decisao, Listas, decidir, separar
 from .saidas import (
-    COLUNAS_BAIXA,
-    COLUNAS_CONTATOS,
-    COLUNAS_DEVOLUCAO,
-    COLUNAS_INCLUSAO,
     COLUNAS_MAX_INCONSISTENCIAS,
     COLUNAS_VIC_INCONSISTENCIAS,
     Arquivo,
     Gravador,
-    linha_baixa,
-    linha_devolucao,
-    linha_inclusao,
     linhas_contatos,
     linhas_max_inconsistentes,
     linhas_vic_inconsistentes,
+    montador_da_base,
+    montador_da_devolucao,
 )
 from .tratamento import (
     BaseMax,
     BaseVic,
-    Titulo,
-    reler,
     tratar_max,
     tratar_vic,
 )
@@ -59,15 +54,14 @@ log = logging.getLogger(__name__)
 NOME_RESUMO = "resumo.json"
 PREFIXO_PARCIAL = ".parcial_"
 HORAS_ATE_LIMPAR = 24
-DIAS_DA_BLACKLIST = 7  # ela é semanal
 ETAPAS = {
     "inclusao": "inclusão",
     "contatos": "contatos",
     "baixa": "baixa",
     "devolucao": "devolução",
     "usar_blacklist": "blacklist",
+    "devolver_blacklist": "devolução da blacklist",
 }
-EXTRA, JUDICIAL = "1_extra", "2_jud"
 
 
 @dataclass(frozen=True)
@@ -265,25 +259,39 @@ def _gerar(
     pasta: Path,
     avisar: Callable[[str], None],
 ) -> Resumo:
-    nome_base, documento = regras.base.pasta_base, regras.listas.colunas_documento
+    nome_base, das_listas = regras.base.pasta_base, regras.listas
     avisar("Conferindo os arquivos de entrada.")
     achadas = _localizar_entradas(ambiente, dia, opcoes, regras)
     blacklist, dias_da_blacklist = (
         _ler_blacklist(ambiente, dia, regras) if regras.etapas.usar_blacklist else (None, 0)
     )
-    acordos = ler_listas(achadas["acordos"], documento) if "acordos" in achadas else None
-    listas = Listas(
-        padrao=blacklist.documentos[regras.listas.regra_padrao] if blacklist else frozenset(),
-        sem_baixa=blacklist.documentos[regras.listas.regra_sem_baixa] if blacklist else frozenset(),
-        judiciais=ler_listas(achadas["judicial"], documento) if "judicial" in achadas else frozenset(),
-        acordos=acordos or None,  # vazia é relatório que falhou: liberaria a devolução de quem está pagando
+    acordos = (
+        ler_listas(achadas["acordos"], das_listas, das_listas.acordos_vazia == "aceitar")
+        if "acordos" in achadas
+        else None
     )
-    if "judicial" in achadas and not listas.judiciais:
+    if das_listas.acordos_vazia == "nao_devolver":
+        acordos = acordos or None  # pode ser relatório que falhou: liberaria a devolução de quem está pagando
+    padrao, sem_baixa = separar(
+        blacklist.documentos[das_listas.regra_padrao] if blacklist else frozenset(),
+        blacklist.documentos[das_listas.regra_sem_baixa] if blacklist else frozenset(),
+        regras.blacklist.prioridade_blacklist,
+    )
+    aceita_vazia = das_listas.judicial_vazia == "aceitar"
+    listas = Listas(
+        padrao=padrao,
+        sem_baixa=sem_baixa,
+        judiciais=ler_listas(achadas["judicial"], das_listas, aceita_vazia)
+        if "judicial" in achadas
+        else frozenset(),
+        acordos=acordos,
+    )
+    if "judicial" in achadas and not listas.judiciais and not aceita_vazia:
         raise ErroOperacao(
             "JUDICIAL_VAZIA", "A lista de clientes judiciais está vazia: todos virariam extra."
         )
 
-    gravador = Gravador(pasta, dia)
+    gravador = Gravador(pasta, dia, regras)
     avisar("Tratando os títulos do MAX.")
     repetidas: list[str] = []
     linhas_max = ler_partes(
@@ -292,15 +300,15 @@ def _gerar(
         {c: regras.max.colunas_max.get(c, "") for c in COLUNAS_MAX},
         lambda linha: (linha[M["PARCELA"]].strip(), maiusculas(linha[M["STATUS_TITULO"]])),
         repetidas,
+        regras.arquivos.repeticao_entre_partes,
     )
     with _dizer_a_ordem(achadas["max"]):
         base_max = tratar_max(linhas_max, regras)
-    gravador.gravar("max_tratada", "max_tratada", COLUNAS_MAX, (t.linha for t in base_max.titulos), True)
+    gravador.gravar("max_tratada", COLUNAS_MAX, (t.linha for t in base_max.titulos), True)
     gravador.gravar(
-        "inconsistencias",
         "max_inconsistencias",
         COLUNAS_MAX_INCONSISTENCIAS,
-        linhas_max_inconsistentes(base_max, dia),
+        linhas_max_inconsistentes(base_max, dia, regras),
     )
 
     avisar("Tratando a base do cliente. É a etapa mais demorada.")
@@ -318,11 +326,11 @@ def _gerar(
         {c: regras.base.colunas_base.get(c, "") for c in COLUNAS_BASE},
         chave_da_base,
         repetidas,
+        regras.arquivos.repeticao_entre_partes,
     )
     with _dizer_a_ordem(achadas[nome_base]):
         gravador.gravar(
-            f"{nome_base}_tratada",
-            f"{nome_base}_tratada",
+            "base_tratada",
             COLUNAS_VIC_TRATADA,
             tratar_vic(linhas_vic, listas.sem_baixa, dia, base_vic, regras),
         )
@@ -344,7 +352,7 @@ def _gerar(
     numeros |= dict.fromkeys(desligados, 0)
     if "devolucao" in desligados:
         numeros["devolucao_com_erro"] = 0
-    if dias_da_blacklist > DIAS_DA_BLACKLIST:
+    if dias_da_blacklist > regras.blacklist.dias_blacklist:
         avisos.append(
             f"A blacklist usada foi recebida há {dias_da_blacklist} dias. Confira se não falta uma mais nova."
         )
@@ -360,6 +368,13 @@ def _gerar(
         avisos.append(
             f"{sem_data} baixa(s) sem data de pagamento válida ficaram fora do arquivo. Pergunte ao cliente."
         )
+    de_outro_dia = [e for e in achadas[nome_base] if e.data_no_nome is None and e.data_do_arquivo != dia]
+    if de_outro_dia and not opcoes.confirmar_data:
+        gravada = min(e.data_do_arquivo for e in de_outro_dia)
+        avisos.append(
+            f"A base do cliente foi gravada em {gravada:%d/%m/%Y}, e não no dia do batimento. As regras a "
+            "aceitam: confira se é a certa antes de importar."
+        )
     if opcoes.confirmar_data:
         gravada = min(e.data_do_arquivo for e in achadas[nome_base])
         avisos.append(
@@ -368,14 +383,15 @@ def _gerar(
     avisos += repetidas
     raiz = pasta_do_dia(ambiente, dia)
     for nome, partes in achadas.items():
+        da_pasta = regras.pasta_de(nome)
         if len(partes) > 1 and regras.nomes_aceitos(nome) == TODOS_OS_CSV:
             avisos.append(
-                f"Pasta {nome}: foram juntados {listar_nomes([p.nome for p in partes])}. Se é isso, diga "
+                f"Pasta {da_pasta}: foram juntados {listar_nomes([p.nome for p in partes])}. Se é isso, diga "
                 "os nomes dos arquivos nas regras."
             )
-        if outros := com_outro_nome(raiz / nome, regras.nomes_aceitos(nome)):
+        if outros := com_outro_nome(raiz / da_pasta, regras.nomes_aceitos(nome)):
             avisos.append(
-                f"Pasta {nome}: {listar_nomes(outros)} não foi usado, porque o nome não está nas regras."
+                f"Pasta {da_pasta}: {listar_nomes(outros)} não foi usado, porque o nome não está nas regras."
             )
     entradas = {
         nome if posicao == 1 else f"{nome} ({posicao})": {
@@ -412,10 +428,25 @@ def _avisos_das_bases(vic: BaseVic, base_max: BaseMax) -> list[str]:
         avisos.append(
             f"A lista do MAX tem {base_max.copias} linha(s) idênticas a outra. Elas foram descartadas."
         )
+    if base_max.ignorados:
+        avisos.append(
+            f"{base_max.ignorados} título(s) do MAX, de acordo ou em outra situação, foram ignorados, como "
+            "mandam as regras."
+        )
+    if vic.datas_retiradas:
+        avisos.append(
+            f"{vic.datas_retiradas} linha(s) da base com vencimento inválido foram retiradas, como mandam as "
+            "regras. Veja as inconsistências e peça a correção ao cliente."
+        )
     if vic.sem_baixa_sem_zeros:
         avisos.append(
             f"{vic.sem_baixa_sem_zeros} linha(s) da base têm CPF/CNPJ sem os zeros da frente, de cliente da "
             "blacklist sem baixa. Elas foram tratadas como dele."
+        )
+    if vic.parecem_sem_baixa:
+        avisos.append(
+            f"{vic.parecem_sem_baixa} linha(s) da base têm CPF/CNPJ que, com os zeros da frente, é de "
+            "cliente da blacklist sem baixa. As regras mandam não completar: confira antes de importar."
         )
     if vic.sem_empreendimento:
         avisos.append(
@@ -445,33 +476,35 @@ def _localizar_entradas(
 ) -> dict[str, list[Entrada]]:
     raiz, limite = pasta_do_dia(ambiente, dia), ambiente.max_arquivo_bytes
     base = regras.base.pasta_base
-    obrigatorias = [p for p in regras.pastas_entrada if p not in ("acordos", "blacklist")]
+    obrigatorias = [p for p in regras.entradas_usadas if p not in ("acordos", "blacklist")]
+    formato = regras.arquivos.data_nos_arquivos
+
+    def achar(nome: str, confirmar: bool = False) -> list[Entrada]:
+        pasta = raiz / regras.pasta_de(nome)
+        return localizar(pasta, dia, limite, confirmar, regras.nomes_aceitos(nome), formato)
+
+    # A confirmação vale só para a base do cliente, a única que pode chegar sem data no nome.
+    base_de_outro_dia = opcoes.confirmar_data or not regras.arquivos.exigir_dia_da_base
     achadas = {
-        # A confirmação vale só para a base do cliente, a única que pode chegar sem data no nome.
         nome: exigir(
-            localizar(
-                raiz / nome, dia, limite, opcoes.confirmar_data and nome == base, regras.nomes_aceitos(nome)
-            ),
-            raiz / nome,
+            achar(nome, base_de_outro_dia and nome == base),
+            raiz / regras.pasta_de(nome),
             regras.nomes_aceitos(nome),
         )
         for nome in obrigatorias
     }
-    acordos = (
-        localizar(raiz / "acordos", dia, limite, nomes=regras.nomes_aceitos("acordos"))
-        if regras.usa_acordos
-        else []
-    )
+    acordos = achar("acordos") if regras.usa_acordos else []
     return achadas | ({"acordos": acordos} if acordos else {})
 
 
 def _ler_blacklist(ambiente: Ambiente, dia: date, regras: RegrasBatimento) -> tuple[RegrasLidas, int]:
-    """A planilha é semanal: sem uma nova na pasta do dia, vale a do dia anterior mais próximo que tiver.
+    """Sem planilha nova na pasta do dia, vale a do dia anterior mais próximo, se as regras deixarem.
 
     Devolve também há quantos dias ela foi recebida.
     """
-    listas = regras.listas
-    do_dia = pasta_do_dia(ambiente, dia) / "blacklist"
+    listas, uso, nome_da_pasta = regras.listas, regras.blacklist, regras.pasta_de("blacklist")
+    do_dia = pasta_do_dia(ambiente, dia) / nome_da_pasta
+    desconhecida = {"padrao": listas.regra_padrao, "sem_baixa": listas.regra_sem_baixa}
     lista = ListaExclusao(
         coluna_documento=listas.colunas_documento[0],
         pasta_lista=str(do_dia.resolve()),
@@ -482,7 +515,9 @@ def _ler_blacklist(ambiente: Ambiente, dia: date, regras: RegrasBatimento) -> tu
         valor_regra=listas.regra_sem_baixa,
     )
     for anterior, raiz in dias_com_entrada(ambiente, dia):
-        pasta = raiz / "blacklist"
+        if anterior != dia and not uso.blacklist_anterior:
+            break
+        pasta = raiz / nome_da_pasta
         nomes = [p.name for p in pasta.iterdir() if not p.name.startswith("~$")] if pasta.is_dir() else []
         if not nomes:
             continue
@@ -497,6 +532,8 @@ def _ler_blacklist(ambiente: Ambiente, dia: date, regras: RegrasBatimento) -> tu
             lista.model_copy(update={"pasta_lista": str(pasta.resolve())}),
             (listas.regra_padrao, listas.regra_sem_baixa),
             ambiente,
+            desconhecida.get(uso.regra_desconhecida),
+            lambda nome: data_do_nome(nome, uso.data_na_blacklist),
         )
         if anterior == dia:
             return lida, 0
@@ -581,7 +618,7 @@ def _gravar_da_base(
 
     Devolve a quantidade de contatos e a de baixas que não puderam sair por falta da data de pagamento.
     """
-    nome_base, nome_saida = regras.base.pasta_base, regras.saida.nome_nos_arquivos
+    exige_data = regras.conteudo.baixa_sem_data == "reter"
     chaves_incluir = decisao.inclusao if incluir else frozenset()
     chaves_baixar = decisao.baixa if regras.etapas.baixa else frozenset()
     clientes = {a.cpf for a in base.abertas if a.chave in chaves_incluir}
@@ -590,14 +627,14 @@ def _gravar_da_base(
     pagas: list[list[str]] = []
     sem_data = 0
     dos_clientes: dict[str, list[list[str]]] = {}
-    for linha in reler(gravador.caminho(f"{nome_base}_tratada", f"{nome_base}_tratada")):
+    for linha in gravador.reler("base_tratada"):
         chave, cpf = linha[V["CHAVE"]], linha[V["CPFCNPJ_LIMPO"]]
         if chave in base.repetidas:
             primeiras[chave] = linha
         if chave in chaves_incluir:
             incluidas.append(linha)
         if chave in chaves_baixar:
-            if ler_data(linha[V["DT_BAIXA"]], regras.base.formato_data) is None:
+            if exige_data and ler_data(linha[V["DT_BAIXA"]], regras.base.formato_data) is None:
                 sem_data += 1
             else:
                 pagas.append(linha)
@@ -605,23 +642,22 @@ def _gravar_da_base(
             dos_clientes.setdefault(cpf, []).append(linha)
 
     gravador.gravar(
-        "inconsistencias",
-        f"{nome_base}_inconsistencias",
+        "base_inconsistencias",
         COLUNAS_VIC_INCONSISTENCIAS,
-        linhas_vic_inconsistentes(base.inconsistencias, primeiras),
+        linhas_vic_inconsistentes(base.inconsistencias, primeiras, regras),
     )
-    for subpasta, nome, colunas, linhas, montar in (
-        ("inclusao", f"Batimento_{nome_saida}", COLUNAS_INCLUSAO, incluidas, linha_inclusao),
-        ("baixa", f"Baixa_{nome_saida}", COLUNAS_BAIXA, pagas, linha_baixa),
+    for tipo, colunas, linhas in (
+        ("inclusao", regras.conteudo.colunas_inclusao, incluidas),
+        ("baixa", regras.conteudo.colunas_baixa, pagas),
     ):
-        for sufixo, parte in _por_campanha(linhas, lambda v: v[V["CPFCNPJ_LIMPO"]], listas):
-            gravador.gravar(subpasta, f"{nome}_{sufixo}", colunas, (montar(v, regras) for v in parte))
+        montar = montador_da_base(tipo, dia, regras)
+        for campanha, parte in _por_campanha(linhas, lambda v: v[V["CPFCNPJ_LIMPO"]], listas, regras):
+            gravador.gravar(tipo, colunas, map(montar, parte), campanha=campanha)
     if not regras.etapas.contatos:
         return 0, sem_data
     contatos = gravador.gravar(
         "contatos",
-        f"Enriquecimento_{nome_saida}",
-        COLUNAS_CONTATOS,
+        regras.conteudo.colunas_contatos,
         linhas_contatos(dos_clientes, dia, regras),
     )
     return contatos, sem_data
@@ -635,30 +671,27 @@ def _gravar_devolucoes(
     regras: RegrasBatimento,
     devolver: bool,
 ) -> None:
-    nome_saida = regras.saida.nome_nos_arquivos
-
-    def gravar(subpasta: str, nome: str, titulos: Iterable[Titulo]) -> None:
-        linhas = (linha_devolucao(t, dia, regras) for t in titulos)
-        gravador.gravar(subpasta, nome, COLUNAS_DEVOLUCAO, linhas)
-
+    montar, colunas = montador_da_devolucao(dia, regras), regras.conteudo.colunas_devolucao
+    grupos = [
+        ("blacklist_padrao", decisao.blacklist_padrao),
+        ("blacklist_sem_baixa", decisao.blacklist_sem_baixa),
+    ]
     if devolver:
-        for (sufixo, certas), (_, com_erro) in zip(
-            _por_campanha(decisao.devolucao, lambda t: t.cpf, listas),
-            _por_campanha(decisao.devolucao_com_erro, lambda t: t.cpf, listas),
-            strict=True,
-        ):
-            nome = f"Devolucao_{nome_saida}_{sufixo}"
-            gravar("devolucao", nome, certas)
-            gravar("devolucao", f"{nome}_inconsistencia_em_aberto", com_erro)
-    for nome, titulos in (
-        (f"Devolucao_Blacklist_{nome_saida}", decisao.blacklist_padrao),
-        (f"Devolucao_Blacklist_Sem_Baixa_{nome_saida}", decisao.blacklist_sem_baixa),
-    ):
-        for sufixo, parte in _por_campanha(titulos, lambda t: t.cpf, listas):
-            gravar("blacklist", f"{nome}_{sufixo}", parte)
+        grupos = [
+            ("devolucao", decisao.devolucao),
+            ("devolucao_com_erro", decisao.devolucao_com_erro),
+            *grupos,
+        ]
+    for tipo, titulos in grupos:
+        for campanha, parte in _por_campanha(titulos, lambda t: t.cpf, listas, regras):
+            gravador.gravar(tipo, colunas, (montar(t.linha) for t in parte), campanha=campanha)
 
 
-def _por_campanha(itens: list, cpf: Callable, listas: Listas) -> tuple[tuple[str, list], tuple[str, list]]:
+def _por_campanha(
+    itens: list, cpf: Callable, listas: Listas, regras: RegrasBatimento
+) -> tuple[tuple[str, list], ...]:
+    if not regras.gerados.separar_judicial:
+        return ((EXTRA, itens),)
     return (
         (EXTRA, [i for i in itens if cpf(i) not in listas.judiciais]),
         (JUDICIAL, [i for i in itens if cpf(i) in listas.judiciais]),
@@ -670,7 +703,7 @@ def _numeros(vic: BaseVic, base: BaseMax, decisao: Decisao, listas: Listas) -> d
         "vic_lidas": vic.lidas,
         "vic_tratadas": vic.tratadas,
         "vic_sem_baixa": vic.sem_baixa,
-        "max_lidos": len(base.titulos) + len(base.com_erro) + base.copias,
+        "max_lidos": len(base.titulos) + len(base.com_erro) + base.copias + base.ignorados,
         "max_tratados": len(base.titulos),
         "max_com_erro": len(base.com_erro),
         "clientes_judiciais": len(listas.judiciais),

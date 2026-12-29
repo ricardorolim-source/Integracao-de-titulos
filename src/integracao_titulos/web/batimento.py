@@ -96,7 +96,7 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
             if cliente:
                 consulta = consulta.where(IntegracaoCliente.codigo == cliente)
             pedidos = sessao.scalars(consulta).all()
-            pastas, problema = (), ""
+            pastas, problema, reaproveita = (), "", False
             do_cliente = recursos.ambiente.do_cliente(cliente or "CÓDIGO")
             for c in clientes:
                 if c.codigo == cliente and c.id in com_regras:
@@ -104,6 +104,7 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
                         regras = regras_publicadas(sessao, c.id).regras
                         do_cliente = na_pasta_do_cliente(do_cliente, regras.arquivos.pasta_cliente)
                         pastas = regras.pastas_entrada
+                        reaproveita = regras.etapas.usar_blacklist and regras.blacklist.blacklist_anterior
                     except ErroOperacao as erro:
                         problema = erro.mensagem
         return pagina(
@@ -115,6 +116,7 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
             cliente=cliente,
             entrada=pasta_do_dia(do_cliente, escolhido).resolve(),
             pastas=pastas,
+            reaproveita_blacklist=reaproveita,
             problema=problema,
             com_regras=com_regras,
             dia=escolhido.isoformat(),

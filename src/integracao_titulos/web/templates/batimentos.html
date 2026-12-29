@@ -19,7 +19,7 @@
 </form>
 {% if problema %}<p class="mensagem">{{ problema }}</p>
 {% elif cliente and not pastas %}<p class="mensagem">Este cliente ainda não tem regras do batimento publicadas. Um administrador as cadastra em Cadastros, no cliente.</p>
-{% elif usuario.pode_operar %}<p class="nota">Arquivos de entrada: <code>{{ entrada }}</code>{% if pastas %}, nas pastas {{ pastas|join(", ") }}{% endif %}. Cada dia tem a sua pasta.{% if "blacklist" in pastas %} Sem blacklist nova, vale a última recebida.{% endif %}</p>{% endif %}
+{% elif usuario.pode_operar %}<p class="nota">Arquivos de entrada: <code>{{ entrada }}</code>{% if pastas %}, nas pastas {{ pastas|join(", ") }}{% endif %}. Cada dia tem a sua pasta.{% if reaproveita_blacklist %} Sem blacklist nova, vale a última recebida.{% endif %}</p>{% endif %}
 {% else %}<p>Nenhum cliente cadastrado.</p>{% endif %}
 {% if cliente and clientes|length > 1 %}<p>Batimentos de {{ cliente }}. <a href="/batimento">Ver de todos os clientes</a></p>{% endif %}
 {% if pedidos %}

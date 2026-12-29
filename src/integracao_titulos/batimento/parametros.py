@@ -10,15 +10,17 @@ from fnmatch import fnmatchcase
 from functools import cached_property
 from importlib.resources import files
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import Field, StringConstraints, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from ..motor.regras import Modelo
+from .campos import DataNoNome, DelimitadorComum, NomeCurto, Texto, da_base, exigir_conhecidas, sem_repetir
 from .colunas import COLUNAS_BASE, COLUNAS_MAX, COLUNAS_VIC
+from .parametros_dados import LinhasComProblema, TitulosMax, UsoDaBlacklist
+from .parametros_saida import ArquivosGerados, ConteudoGerado
 from .valores import FormatoData, FormatoValor, maiusculas, sem_acento, tipo_parcela
 
-Texto = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Colunas = dict[str, Texto]
 PASTAS_FIXAS = ("max", "judicial", "acordos", "blacklist")
 PASTAS_DE_SAIDA = ("inclusao", "baixa", "devolucao", "contatos", "inconsistencias")
@@ -31,7 +33,8 @@ OBRIGATORIAS_BASE = (
     "VALOR",
     "STATUS_TITULO",
 )
-SO_PARA_BAIXA = ("VALOR ORIGINAL", "RECEBIDO", "DT_BAIXA")
+# Sem elas na base, o arquivo que as usa sairia com um valor ou uma data em branco.
+SEM_ELAS_FALTA_VALOR = ("VALOR ORIGINAL", "RECEBIDO", "DT_BAIXA")
 OBRIGATORIAS_MAX = (
     "CPFCNPJ_CLIENTE",
     "NOME_RAZAO_SOCIAL",
@@ -44,17 +47,10 @@ OBRIGATORIAS_MAX = (
 
 
 def _exigir_colunas(colunas: Colunas, possiveis: tuple[str, ...], obrigatorias: tuple[str, ...]) -> Colunas:
-    if sobrando := [c for c in colunas if c not in possiveis]:
-        raise ValueError(f"o sistema não tem a coluna {', '.join(sobrando)}")
+    exigir_conhecidas(colunas, possiveis)
     if faltando := [c for c in obrigatorias if c not in colunas]:
         raise ValueError(f"falta dizer qual coluna do arquivo é {', '.join(faltando)}")
     return colunas
-
-
-def _sem_repetir(itens: tuple[str, ...]) -> tuple[str, ...]:
-    if len(set(itens)) != len(itens):
-        raise ValueError("há um valor repetido")
-    return itens
 
 
 def aceita_nome(nome: str, mascaras: tuple[str, ...]) -> bool:
@@ -76,6 +72,18 @@ class ArquivosEntrada(Modelo):
     arquivos_max: Nomes = TODOS_OS_CSV
     arquivos_judicial: Nomes = TODOS_OS_CSV
     arquivos_acordos: Nomes = TODOS_OS_CSV
+    pastas: dict[str, NomeCurto] = {p: p for p in PASTAS_FIXAS}
+    data_nos_arquivos: Literal[DataNoNome, "nenhuma_data"] = "dd_mm_aa"
+    exigir_dia_da_base: bool = True
+    repeticao_entre_partes: float = Field(default=1, ge=0, le=100)
+
+    @field_validator("pastas")
+    @classmethod
+    def _pastas(cls, pastas: dict[str, str]) -> dict[str, str]:
+        if set(pastas) != set(PASTAS_FIXAS):
+            raise ValueError(f"precisa ter uma linha para cada uma: {', '.join(PASTAS_FIXAS)}")
+        sem_repetir(tuple(p.casefold() for p in pastas.values()))
+        return {p: pastas[p] for p in PASTAS_FIXAS}
 
     @field_validator("pasta_cliente")
     @classmethod
@@ -98,7 +106,7 @@ class ArquivosEntrada(Modelo):
         for nome in nomes:
             if re.search(r'[\\/:"<>|]', nome) or not nome.casefold().endswith((".csv", ".zip", "*")):
                 raise ValueError("use só o nome do arquivo, terminado em .csv, .zip ou *")
-        return _sem_repetir(nomes)
+        return sem_repetir(nomes)
 
 
 class ArquivoCsv(Modelo):
@@ -112,6 +120,19 @@ class ArquivoCsv(Modelo):
 class ArquivoBase(ArquivoCsv):
     pasta_base: str = Field(pattern=r"^[a-z0-9][a-z0-9_]{0,29}$")
     colunas_base: Colunas
+    colunas_maiusculas: tuple[Texto, ...] = (
+        "NOME_RAZAO_SOCIAL",
+        "ENDERECO",
+        "NUMERO",
+        "BAIRRO",
+        "CIDADE",
+        "COLIGADA",
+    )
+
+    @field_validator("colunas_maiusculas")
+    @classmethod
+    def _maiusculas(cls, colunas: tuple[str, ...]) -> tuple[str, ...]:
+        return da_base(colunas)
 
     @field_validator("pasta_base")
     @classmethod
@@ -143,6 +164,20 @@ class ListasClientes(Modelo):
     coluna_regra_blacklist: Texto
     regra_padrao: Texto
     regra_sem_baixa: Texto
+    delimitador_listas: DelimitadorComum = ";"
+    codificacao_listas: Literal["utf-8", "cp1252", "latin-1"] = "utf-8"
+    judicial_vazia: Literal["parar", "aceitar"] = "parar"
+    acordos_vazia: Literal["nao_devolver", "aceitar"] = "nao_devolver"
+
+    @property
+    def layout(self) -> ArquivoCsv:
+        """Como ler as listas de judiciais e de acordos, que só usam a coluna do CPF/CNPJ."""
+        return ArquivoCsv(
+            delimitador=self.delimitador_listas,
+            codificacao=self.codificacao_listas,
+            formato_data="dma",
+            formato_valor="virgula",
+        )
 
     @field_validator("planilha_blacklist")
     @classmethod
@@ -164,16 +199,19 @@ class Cobranca(Modelo):
     tipos_cobrados: tuple[Texto, ...] = ()
     dias_incluir: int = Field(ge=0, le=3650)
     dias_devolver: int = Field(ge=0, le=3650)
+    conta_atraso: Literal["por_cliente", "por_parcela"] = "por_cliente"
+    so_vencidas: bool = False
+    acordo_conta_atraso: bool = False
 
     @field_validator("situacoes_aberto", "situacoes_pago")
     @classmethod
     def _situacoes(cls, valores: tuple[str, ...]) -> tuple[str, ...]:
-        return _sem_repetir(tuple(map(maiusculas, valores)))
+        return sem_repetir(tuple(map(maiusculas, valores)))
 
     @field_validator("tipos_cobrados")
     @classmethod
     def _tipos(cls, valores: tuple[str, ...]) -> tuple[str, ...]:
-        return _sem_repetir(tuple(map(tipo_parcela, valores)))
+        return sem_repetir(tuple(map(tipo_parcela, valores)))
 
     @model_validator(mode="after")
     def _coerente(self) -> "Cobranca":
@@ -190,19 +228,18 @@ class Cobranca(Modelo):
 class Chave(Modelo):
     chave_campos: tuple[Texto, ...] = Field(min_length=1, max_length=5)
     chave_separador: str = Field(default="", max_length=3, pattern=r'^[^\s;"]*$')
+    chave_proibidos: str = Field(default=",./", max_length=30, pattern=r"^\S*$")
 
     @field_validator("chave_campos")
     @classmethod
     def _campos(cls, campos: tuple[str, ...]) -> tuple[str, ...]:
-        if sobrando := [c for c in campos if c not in COLUNAS_BASE]:
-            raise ValueError(f"o sistema não tem a coluna {', '.join(sobrando)}")
-        return _sem_repetir(campos)
+        return da_base(campos)
 
     @property
     def padrao_no_max(self) -> re.Pattern[str]:
-        """Sem espaço, vírgula, ponto nem barra, a não ser no separador, que precisa aparecer."""
+        """Sem espaço nem caractere proibido, a não ser no separador, que precisa aparecer."""
         separador = self.chave_separador if len(self.chave_campos) > 1 else ""
-        proibidos = "".join(c for c in ",./" if c not in separador)
+        proibidos = "".join(c for c in self.chave_proibidos if c not in separador)
         parte = rf"[^\s{re.escape(proibidos)}]"
         if not separador:
             return re.compile(f"{parte}+")
@@ -218,6 +255,8 @@ class Etapas(Modelo):
     usar_judicial: bool = True
     judicial_impede_devolucao: bool = True
     acordo_impede_devolucao: bool = True
+    devolver_blacklist: bool = True
+    paga_impede_devolucao: bool = True
 
     @model_validator(mode="after")
     def _dependencias(self) -> "Etapas":
@@ -265,6 +304,7 @@ class Empreendimentos(Modelo):
 class Limites(Modelo):
     limite_sem_autorizacao: float = Field(gt=0, le=100)
     variacao_da_base: float = Field(gt=0, le=100)
+    tolerancia_conferencia: float = Field(default=5, ge=0, le=100)
 
 
 class RegrasBatimento(Modelo):
@@ -278,14 +318,33 @@ class RegrasBatimento(Modelo):
     saida: Saida
     empreendimentos: Empreendimentos
     limites: Limites
+    problemas: LinhasComProblema = Field(default_factory=LinhasComProblema)
+    titulos: TitulosMax = Field(default_factory=TitulosMax)
+    blacklist: UsoDaBlacklist = Field(default_factory=UsoDaBlacklist)
+    gerados: ArquivosGerados = Field(default_factory=ArquivosGerados)
+    conteudo: ConteudoGerado = Field(default_factory=ConteudoGerado)
 
     @model_validator(mode="after")
     def _entre_secoes(self) -> "RegrasBatimento":
         colunas, problemas = self.base.colunas_base, []
         if faltando := [c for c in self.chave.chave_campos if c not in colunas]:
             problemas.append(f"a chave usa {', '.join(faltando)}, que não está nas colunas da base")
-        if self.etapas.baixa and (faltando := [c for c in SO_PARA_BAIXA if c not in colunas]):
-            problemas.append(f"a baixa precisa de {', '.join(faltando)} nas colunas da base")
+        if faltando := [c for c in self.problemas.colunas_exigidas if c not in colunas]:
+            problemas.append(f"a base não tem {', '.join(faltando)}: sem ela, todas as linhas sairiam")
+        for arquivo, rotulo in (("inclusao", "inclusão"), ("baixa", "baixa")):
+            usadas = {*getattr(self.conteudo, f"colunas_{arquivo}").values()}
+            if arquivo == "baixa" and self.conteudo.baixa_sem_data == "reter":
+                usadas.add("DT_BAIXA")
+            faltando = [c for c in SEM_ELAS_FALTA_VALOR if c in usadas and c not in colunas]
+            if getattr(self.etapas, arquivo) and faltando:
+                problemas.append(f"a {rotulo} precisa de {', '.join(faltando)} nas colunas da base")
+        if self.base.pasta_base.casefold() in {p.casefold() for p in self.arquivos.pastas.values()}:
+            problemas.append("a pasta da base não pode ser a mesma de outro arquivo")
+        gerados = self.gerados.todos_os_caminhos(self.saida.nome_nos_arquivos, self.base.pasta_base)
+        if len({c.casefold() for c in gerados}) != len(gerados):
+            problemas.append(
+                "dois arquivos gerados teriam o mesmo nome; se o judicial sai separado, use {campanha}"
+            )
         if "TIPO_PARCELA" in colunas and not self.cobranca.tipos_cobrados:
             problemas.append("diga quais tipos de parcela são cobrados")
         if "TIPO_PARCELA" not in colunas and self.cobranca.tipos_cobrados:
@@ -295,7 +354,8 @@ class RegrasBatimento(Modelo):
         return self
 
     @property
-    def pastas_entrada(self) -> tuple[str, ...]:
+    def entradas_usadas(self) -> tuple[str, ...]:
+        """A base, pelo nome da pasta dela, e as outras, pelo nome que têm no sistema."""
         usadas = {
             "max": True,
             "judicial": self.etapas.usar_judicial,
@@ -304,14 +364,33 @@ class RegrasBatimento(Modelo):
         }
         return (self.base.pasta_base, *(p for p in PASTAS_FIXAS if usadas[p]))
 
-    def nomes_aceitos(self, pasta: str) -> tuple[str, ...]:
-        """Os nomes de arquivo de uma pasta de CSV. A blacklist tem o seu em `listas`."""
-        campo = "base" if pasta == self.base.pasta_base else pasta
+    def pasta_de(self, entrada: str) -> str:
+        return self.arquivos.pastas.get(entrada, entrada)
+
+    @property
+    def pastas_entrada(self) -> tuple[str, ...]:
+        return tuple(map(self.pasta_de, self.entradas_usadas))
+
+    def nomes_aceitos(self, entrada: str) -> tuple[str, ...]:
+        """Os nomes de arquivo de uma entrada em CSV. A blacklist tem o seu em `listas`."""
+        campo = "base" if entrada == self.base.pasta_base else entrada
         return getattr(self.arquivos, f"arquivos_{campo}")
 
     @property
     def usa_acordos(self) -> bool:
         return self.etapas.devolucao and self.etapas.acordo_impede_devolucao
+
+
+def valores_iniciais() -> dict[str, dict[str, Any]]:
+    """Os de cada parte das regras que não são obrigatórios, como ficam no JSON."""
+    return {
+        secao: {
+            nome: list(valor) if isinstance(valor := campo.get_default(), tuple) else valor
+            for nome, campo in parte.annotation.model_fields.items()
+            if not campo.is_required() and campo.default_factory is None
+        }
+        for secao, parte in RegrasBatimento.model_fields.items()
+    }
 
 
 def regras_da_vic() -> RegrasBatimento:

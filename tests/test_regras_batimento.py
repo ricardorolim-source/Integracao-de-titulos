@@ -399,7 +399,7 @@ BASE = "/cadastros/clientes/1/batimento"
 
 def test_cada_parte_tem_o_seu_botao_de_alterar(abrir):
     nav = abrir()
-    assert nav.http.get(BASE).text.count('name="secao"') == 10
+    assert nav.http.get(BASE).text.count('name="secao"') == 15
     assert nav.http.post(f"{BASE}/rascunho", data={"origem": "atual", "secao": "nada"}).status_code == 404
     dados = {"origem": "atual", "secao": "cobranca"}
     resposta = nav.http.post(f"{BASE}/rascunho", data=dados, follow_redirects=False)
@@ -407,7 +407,7 @@ def test_cada_parte_tem_o_seu_botao_de_alterar(abrir):
     nav.salvar(f"{BASE}/secoes/cobranca", dias_incluir="121")
     com_rascunho = nav.http.get(BASE).text
     assert "→ 121" in com_rascunho and f'action="{BASE}/publicar"' in com_rascunho
-    assert com_rascunho.count(f'href="{BASE}/secoes/') == 10
+    assert com_rascunho.count(f'href="{BASE}/secoes/') == 15
 
 
 def test_alterar_conferir_e_publicar_pela_tela(abrir, recursos, pastas):
@@ -519,7 +519,8 @@ def test_cliente_novo_comeca_pelo_modelo_ou_por_outro_cliente(abrir, recursos):
     nav.salvar(pagina, f"{pagina}/rascunho", origem="vic")
     # O que identifica o cliente não vem da cópia, e sem isso não publica.
     tela = nav.http.get(pagina).text
-    assert "Arquivos gerados › CNPJ do credor" in tela and f'action="{pagina}/publicar"' not in tela
+    assert "Identificação nos arquivos gerados › CNPJ do credor" in tela
+    assert f'action="{pagina}/publicar"' not in tela
     saida = {"nome_nos_arquivos": "NOVO", "cnpj_credor": "11.222.333/0001-81"}
     nav.salvar(f"{pagina}/secoes/saida", **saida, observacao_contatos="Base Novo")
     nav.salvar(pagina, f"{pagina}/publicar")

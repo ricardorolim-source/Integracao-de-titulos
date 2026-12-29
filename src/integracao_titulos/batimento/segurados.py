@@ -10,7 +10,7 @@ from .tratamento import LinhasComErro, Titulo
 
 @dataclass(frozen=True)
 class Segurados:
-    """Sem a chave inteira, ficam todos os títulos do cliente e os do contrato."""
+    """Sem a chave inteira, ficam os títulos do cliente, os do contrato ou os dois, conforme as regras."""
 
     chaves: frozenset[str]
     clientes: frozenset[str]
@@ -27,12 +27,16 @@ class Segurados:
 
 
 def ligar(linhas: LinhasComErro, titulos: Iterable[Titulo], regras: RegrasBatimento) -> Segurados:
+    como = regras.problemas.segurar_sem_chave
+    por_cliente, por_contrato = (como in (modo, "cliente_e_contrato") for modo in ("cliente", "contrato"))
     clientes: set[str] = set()
     contratos: set[str] = set()
     if linhas.incompletas:
         for titulo in titulos:
-            clientes.add(titulo.cpf)
-            contratos.update(_contratos(titulo, regras))
+            if por_cliente:
+                clientes.add(titulo.cpf)
+            if por_contrato:
+                contratos.update(_contratos(titulo, regras))
     sem_titulo = sum(
         quantas
         for (documento, contrato), quantas in linhas.incompletas.items()
@@ -40,8 +44,10 @@ def ligar(linhas: LinhasComErro, titulos: Iterable[Titulo], regras: RegrasBatime
     )
     return Segurados(
         chaves=frozenset(linhas.chaves),
-        clientes=frozenset(d for documento, _ in linhas.incompletas for d in _documentos(documento)),
-        contratos=frozenset(contrato for _, contrato in linhas.incompletas if contrato),
+        clientes=frozenset(
+            d for documento, _ in linhas.incompletas for d in _documentos(documento) if por_cliente
+        ),
+        contratos=frozenset(contrato for _, contrato in linhas.incompletas if contrato and por_contrato),
         linhas_sem_titulo=sem_titulo,
         regras=regras,
     )

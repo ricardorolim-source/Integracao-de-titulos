@@ -27,6 +27,7 @@ from ..batimento.cadastro import (
 )
 from ..batimento.colunas import COLUNAS_BASE, COLUNAS_MAX
 from ..batimento.parametros import RegrasBatimento, regras_da_vic
+from ..batimento.parametros_saida import FONTES_BAIXA, FONTES_CONTATOS, FONTES_DEVOLUCAO
 from ..batimento.rotina import na_pasta_do_cliente
 from ..captura import Recursos
 from ..erros import ErroOperacao
@@ -45,9 +46,14 @@ SECOES = {
     "cobranca": "Situações, tipos e prazos",
     "chave": "Chave da parcela",
     "etapas": "O que o batimento faz",
-    "saida": "Arquivos gerados",
+    "saida": "Identificação nos arquivos gerados",
     "empreendimentos": "Empreendimentos",
     "limites": "Limites de segurança",
+    "problemas": "Linhas da base com problema",
+    "titulos": "Títulos do MAX",
+    "blacklist": "Uso da blacklist",
+    "gerados": "Nomes e formato dos arquivos gerados",
+    "conteudo": "Colunas e textos dos arquivos gerados",
 }
 NOTA_ARQUIVOS = (
     "Pasta deste cliente, se o campo ficar vazio: {pasta}. Dentro dela, cada dia tem a sua pasta "
@@ -57,6 +63,16 @@ NOTA_ARQUIVOS = (
 NOTAS = {
     "base": f"Colunas que o sistema conhece: {', '.join(COLUNAS_BASE)}.",
     "max": f"Colunas que o sistema conhece: {', '.join(COLUNAS_MAX)}.",
+    "problemas": f"Colunas que o sistema conhece: {', '.join(COLUNAS_BASE)}.",
+    "gerados": (
+        "Nos nomes, {cliente} é o nome do cliente nos arquivos; {campanha}, o texto de judicial ou não; "
+        "{data}, o dia do batimento; e {base}, a pasta da base do cliente."
+    ),
+    "conteudo": (
+        'De onde vem cada coluna: um nome destas listas ou um texto fixo entre aspas, como "1". '
+        f"Inclusão e baixa: {', '.join(FONTES_BAIXA)} (o status, só na baixa). "
+        f"Devolução e blacklist: {', '.join(FONTES_DEVOLUCAO)}. Contatos: {', '.join(FONTES_CONTATOS)}."
+    ),
     "chave": f"Campos possíveis: {', '.join(COLUNAS_BASE)}.",
 }
 

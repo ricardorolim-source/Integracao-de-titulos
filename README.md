@@ -138,7 +138,14 @@ Ficam em **Cadastros**, no cliente, em **Regras do batimento**. Só o administra
 - situações em aberto e pagas, tipos cobrados e prazos;
 - chave da parcela, que precisa ser igual à do MAX;
 - o que gerar (inclusão, contatos, baixa, devolução) e quais listas usar;
-- nomes, CNPJ do credor e códigos dos arquivos gerados, empreendimentos e limites de segurança.
+- CNPJ do credor e códigos dos arquivos gerados, empreendimentos e limites de segurança;
+- linhas da base com problema: o que tira a linha, o que só avisa e o que segura o título no MAX;
+- títulos do MAX: situações aceitas, sinais de acordo e o que fazer com o que foge disso;
+- uso da blacklist: prioridade, regra desconhecida, idade e planilha de outro dia;
+- arquivos gerados: pastas, nomes, formato, colunas, ordem e textos.
+
+**Nenhuma regra de negócio nova fica fixa no código:** ela nasce como parâmetro, com o valor inicial igual ao
+comportamento de antes. Uma versão publicada antes do parâmetro segue valendo com esse valor inicial.
 
 Um cliente novo começa por uma cópia do modelo da VIC, que tem os valores do
 [guia](docs/VIC_como_fazer_o_batimento_a_mao.pdf), ou das regras de outro cliente; o CNPJ do
@@ -148,8 +155,9 @@ versão, e o batimento registra a que usou. **Sem regras publicadas, o cliente n
 
 As regras são valores. Um cálculo diferente precisa ser programado em
 [batimento](src/integracao_titulos/batimento/) e virar opção em
-[parametros.py](src/integracao_titulos/batimento/parametros.py). No MAX, os títulos precisam vir como Aberto ou
-Liquidado com Acordo para todos os clientes.
+[parametros.py](src/integracao_titulos/batimento/parametros.py). Ficam no código só as proteções (arquivo cortado ou
+corrompido, dia futuro, pasta de outro cliente, valor inválido) e as colunas da base tratada, do MAX tratado e das
+inconsistências, que são de conferência e não de importação.
 
 #### Pastas
 

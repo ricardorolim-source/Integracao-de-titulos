@@ -22,14 +22,15 @@ from ..manutencao import normalizar
 from ..modelos import IntegracaoBatimento, IntegracaoRegrasBatimento, agora
 from .colunas import COLUNAS_BASE, COLUNAS_MAX, M, V
 from .entradas import Entrada, ler_documentos, ler_linhas, localizar
-from .parametros import ArquivoCsv, ArquivosEntrada, RegrasBatimento, regras_da_vic
+from .parametros import ArquivoCsv, RegrasBatimento, regras_da_vic, valores_iniciais
 from .rotina import dias_com_entrada, na_pasta_do_cliente
 from .valores import ler_data, ler_valor, maiusculas, tipo_parcela
 
 RASCUNHO = 0
 REVISAO_INICIAL_MAXIMA = 2_000_000_000  # cabe no INT, com folga para as gravações
 LINHAS_CONFERIDAS = 1000
-TOLERANCIA = 0.05  # poucas linhas ruins são do arquivo; muitas, das regras
+# A ordem das linhas destas correspondências é a das colunas no arquivo gerado.
+EM_ORDEM = ("colunas_inclusao", "colunas_baixa", "colunas_devolucao", "colunas_contatos")
 
 
 @dataclass(frozen=True)
@@ -122,8 +123,13 @@ def exigir_pasta_so_deste(sessao: Session, cliente_id: int, pasta: str) -> None:
 
 
 def ler_conteudo(registro: IntegracaoRegrasBatimento) -> dict[str, Any]:
-    """O que foi gravado. Uma versão anterior aos nomes de arquivo mostra os que já valiam."""
-    return {"arquivos": ArquivosEntrada().model_dump(mode="json")} | json.loads(registro.conteudo_json)
+    """O que foi gravado. Um parâmetro criado depois dessa versão mostra o valor que já valia."""
+    gravado = json.loads(registro.conteudo_json)
+    return gravado | {
+        secao: iniciais | gravado.get(secao, {})
+        for secao, iniciais in valores_iniciais().items()
+        if iniciais or secao in gravado
+    }
 
 
 # --- Rascunho e publicação ---------------------------------------------------------------------
@@ -246,7 +252,8 @@ def comparar(antes: dict[str, Any], depois: dict[str, Any]) -> list[Mudanca]:
         velha, nova = antes.get(secao, {}), depois.get(secao, {})
         for campo in dict.fromkeys((*nova, *velha)):
             a, b = velha.get(campo), nova.get(campo)
-            if a == b:
+            mudou_a_ordem = campo in EM_ORDEM and a and b and list(a) != list(b)
+            if a == b and not mudou_a_ordem:
                 continue
             if isinstance(b, dict | list) and isinstance(a, dict | list):
                 itens_a, itens_b = _itens(a), _itens(b)
@@ -255,7 +262,7 @@ def comparar(antes: dict[str, Any], depois: dict[str, Any]) -> list[Mudanca]:
                 if entrou or saiu:
                     mudancas.append(Mudanca(secao, campo, entrou=entrou, saiu=saiu))
                     continue
-                if isinstance(b, dict):  # a ordem das correspondências não muda nada
+                if isinstance(b, dict) and not mudou_a_ordem:  # nas outras, a ordem não muda nada
                     continue
                 a, b = ", ".join(itens_a), ", ".join(itens_b)
             mudancas.append(Mudanca(secao, campo, a, b))
@@ -289,23 +296,24 @@ def conferir_com_arquivos(ambiente: Ambiente, regras: RegrasBatimento) -> list[t
     return [
         _conferir_pasta(ambiente, regras, pasta, ler)
         for pasta, ler in leituras.items()
-        if pasta in regras.pastas_entrada
+        if pasta in regras.entradas_usadas
     ]
 
 
 def _conferir_pasta(
     ambiente: Ambiente, regras: RegrasBatimento, pasta: str, ler: Callable[[Entrada], tuple[bool, str]]
 ) -> tuple[str, bool, str]:
+    nome = regras.pasta_de(pasta)
     try:
-        entradas = _mais_recentes(ambiente, pasta, regras.nomes_aceitos(pasta))
+        entradas = _mais_recentes(ambiente, pasta, regras)
         if not entradas:
-            return pasta, True, "Ainda não há arquivo recebido para conferir."
+            return nome, True, "Ainda não há arquivo recebido para conferir."
         resultados = [ler(e) for e in entradas]
     except ErroOperacao as erro:
-        return pasta, False, erro.mensagem
+        return nome, False, erro.mensagem
     except OSError as erro:
-        return pasta, False, f"Não foi possível ler o arquivo ({type(erro).__name__})."
-    return pasta, all(certo for certo, _ in resultados), " ".join(texto for _, texto in resultados)
+        return nome, False, f"Não foi possível ler o arquivo ({type(erro).__name__})."
+    return nome, all(certo for certo, _ in resultados), " ".join(texto for _, texto in resultados)
 
 
 def _conferir_csv(
@@ -320,18 +328,26 @@ def _conferir_csv(
         lidas, problemas = contar(islice(linhas, LINHAS_CONFERIDAS), regras)
     achados = "; ".join(f"{quantas} {texto}" for texto, quantas in problemas.items() if quantas)
     texto = f"{entrada.nome}: cabeçalho certo; {lidas} primeiras linhas lidas"
-    certo = lidas > 0 and max(problemas.values()) <= lidas * TOLERANCIA
+    # Poucas linhas ruins são do arquivo; muitas, das regras.
+    certo = lidas > 0 and max(problemas.values()) <= lidas * regras.limites.tolerancia_conferencia / 100
     return certo, f"{texto}; {achados}." if achados else f"{texto} sem problema."
 
 
 def _conferir_lista(entrada: Entrada, regras: RegrasBatimento) -> tuple[bool, str]:
-    clientes = len(ler_documentos(entrada, regras.listas.colunas_documento))
+    clientes = len(ler_documentos(entrada, regras.listas))
     return clientes > 0, f"{entrada.nome}: {clientes} cliente(s)."
 
 
-def _mais_recentes(ambiente: Ambiente, pasta: str, nomes: tuple[str, ...]) -> list[Entrada]:
+def _mais_recentes(ambiente: Ambiente, entrada: str, regras: RegrasBatimento) -> list[Entrada]:
     for dia, raiz in dias_com_entrada(ambiente, date.today()):
-        if achadas := localizar(raiz / pasta, dia, ambiente.max_arquivo_bytes, True, nomes):
+        if achadas := localizar(
+            raiz / regras.pasta_de(entrada),
+            dia,
+            ambiente.max_arquivo_bytes,
+            True,
+            regras.nomes_aceitos(entrada),
+            regras.arquivos.data_nos_arquivos,
+        ):
             return achadas
     return []
 

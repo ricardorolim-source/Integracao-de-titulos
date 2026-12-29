@@ -5,7 +5,7 @@ Na dúvida, falha: gerar o CSV sem a lista deixaria passar justamente quem dever
 
 import hashlib
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
@@ -23,6 +23,7 @@ from .parsers.planilha import conferir_pacote, ler_celula
 DATA_NO_NOME = re.compile(r"20\d\d-\d\d-\d\d")
 TAMANHO_CPF, TAMANHO_CNPJ = 11, 14
 MAXIMO_LINHAS = 200_000
+type DataDoNome = Callable[[str], date | None]
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,7 @@ def ler_exclusao(layout: Layout, ambiente: Ambiente) -> ListaLida | None:
     lista = layout.exclusao
     if lista is None:
         return None
-    nome, dados = _abrir_mais_nova(lista, ambiente)
+    nome, dados = _abrir_mais_nova(lista, ambiente, _data_do_nome)
     procurada = _comparavel(lista.valor_regra)
     clientes = {
         possiveis
@@ -82,21 +83,30 @@ class RegrasLidas:
     duvidosas: tuple[int, ...]  # linhas com dígito verificador errado, que podem ser erro de digitação
 
 
-def ler_regras(lista: ListaExclusao, regras: Sequence[str], ambiente: Ambiente) -> RegrasLidas:
-    """Lê todas as linhas da planilha mais nova, separadas pela regra. Uma regra fora da lista é recusada.
+def ler_regras(
+    lista: ListaExclusao,
+    regras: Sequence[str],
+    ambiente: Ambiente,
+    desconhecida: str | None = None,
+    data_do_nome: DataDoNome | None = None,
+) -> RegrasLidas:
+    """Lê todas as linhas da planilha mais nova, separadas pela regra.
+
+    Uma regra que não está em `regras` vale como `desconhecida` ou, sem ela, é recusada.
 
     Um documento completo com dígito verificador errado vale como está, e a linha é anotada.
     """
-    nome, dados = _abrir_mais_nova(lista, ambiente)
+    nome, dados = _abrir_mais_nova(lista, ambiente, data_do_nome or _data_do_nome)
     nomes = {_comparavel(r): r for r in regras}
     documentos: dict[str, set[str]] = {r: set() for r in regras}
     duvidosas = []
     for numero, possiveis, regra in _ler_clientes(dados, nome, lista, ambiente, None):
         if not _algum_valido(possiveis):
             duvidosas.append(numero)
-        if regra not in nomes:
+        escolhida = nomes.get(regra, desconhecida)
+        if escolhida is None:
             raise _invalida(nome, f"há uma regra desconhecida; só valem {' e '.join(regras)}.")
-        documentos[nomes[regra]].update(possiveis)
+        documentos[escolhida].update(possiveis)
     if not any(documentos.values()):
         raise ErroOperacao("LISTA_SEM_CLIENTES", f"{nome}: a planilha não tem nenhum cliente.")
     return RegrasLidas(
@@ -107,9 +117,9 @@ def ler_regras(lista: ListaExclusao, regras: Sequence[str], ambiente: Ambiente) 
     )
 
 
-def _abrir_mais_nova(lista: ListaExclusao, ambiente: Ambiente) -> tuple[str, bytes]:
+def _abrir_mais_nova(lista: ListaExclusao, ambiente: Ambiente, data_do_nome: DataDoNome) -> tuple[str, bytes]:
     try:
-        caminho = _mais_nova(lista)
+        caminho = _mais_nova(lista, data_do_nome)
         if caminho.stat().st_size > ambiente.max_arquivo_bytes:
             raise _invalida(caminho.name, "passa do limite de tamanho.")
         return caminho.name, caminho.read_bytes()
@@ -120,7 +130,7 @@ def _abrir_mais_nova(lista: ListaExclusao, ambiente: Ambiente) -> tuple[str, byt
         ) from None
 
 
-def _mais_nova(lista: ListaExclusao) -> Path:
+def _mais_nova(lista: ListaExclusao, data_do_nome: DataDoNome) -> Path:
     pasta = Path(lista.pasta_lista)
     achadas = [
         p
@@ -132,11 +142,12 @@ def _mais_nova(lista: ListaExclusao) -> Path:
             "LISTA_AUSENTE", f"Nenhuma planilha '{lista.nome_lista}' na pasta da lista de clientes a retirar."
         )
     # A data do nome vem primeiro: salvar de novo uma planilha antiga não a torna a mais nova.
-    datas = {p: _data_do_nome(p.name) for p in achadas}
+    datas = {p: data_do_nome(p.name) for p in achadas}
     if len(achadas) > 1 and None in datas.values() and any(datas.values()):
         raise ErroOperacao(
             "LISTA_AMBIGUA",
-            "Só parte das planilhas tem a data AAAA-MM-DD no nome; não dá para saber qual é a mais nova.",
+            "Só parte das planilhas tem a data no nome, no formato esperado. Não dá para saber qual é a "
+            "mais nova.",
         )
     if any(d is not None and d > date.today() for d in datas.values()):
         raise ErroOperacao("LISTA_AMBIGUA", "Há planilha com data futura no nome. Corrija o nome dela.")
