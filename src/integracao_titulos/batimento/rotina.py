@@ -6,7 +6,7 @@ import os
 import shutil
 import uuid
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
@@ -73,6 +73,7 @@ class Opcoes:
     autorizar_inclusao: bool = False  # grava a inclusão mesmo com uma quantidade fora do normal
     autorizar_devolucao: bool = False  # o mesmo para a devolução
     refazer: bool = False  # guarda a pasta do dia com outro nome e gera de novo
+    permitir_reimportacao: bool = False  # refaz mesmo o que já foi baixado ou importado
 
 
 @dataclass(frozen=True)
@@ -134,8 +135,13 @@ def executar_batimento(
     opcoes: Opcoes = Opcoes(),
     avisar: Callable[[str], None] = log.info,
     versao_regras: int | None = None,
+    trocando: Callable[[Resumo], AbstractContextManager[object]] = nullcontext,
 ) -> Resumo:
-    """`ambiente` precisa ser o do cliente (`Ambiente.do_cliente`)."""
+    """`ambiente` precisa ser o do cliente (`Ambiente.do_cliente`).
+
+    `trocando` envolve a troca da pasta do dia e falha se o resultado anterior já foi entregue: alguém pode
+    ter baixado os arquivos enquanto o dia era refeito.
+    """
     if dia > date.today():
         raise ErroOperacao("DIA_FUTURO", "O dia do batimento não pode ser futuro.")
     ambiente = na_pasta_do_cliente(ambiente, regras.arquivos.pasta_cliente)
@@ -153,7 +159,8 @@ def executar_batimento(
         _limpar_interrompidos(saida, parcial)
         resumo = replace(_gerar(ambiente, dia, regras, opcoes, parcial, avisar), versao_regras=versao_regras)
         (parcial / NOME_RESUMO).write_text(resumo.em_json(), encoding="utf-8")
-        _publicar(parcial, destino, opcoes.refazer)
+        with trocando(resumo):
+            _publicar(parcial, destino, opcoes.refazer)
     except OSError as erro:
         raise ErroOperacao(
             "PASTA_INACESSIVEL", f"Falha ao ler ou gravar as pastas do batimento ({type(erro).__name__})."

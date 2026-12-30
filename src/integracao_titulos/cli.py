@@ -17,9 +17,17 @@ from sqlalchemy import Engine, inspect, select, true
 
 from .ambiente import Ambiente
 from .armazenamento import Armazenamento
-from .banco import criar_motor, criar_sessoes, gerar_ddl_sqlserver, ligar_batimentos_ao_cliente
+from .banco import (
+    criar_motor,
+    criar_sessoes,
+    gerar_ddl_sqlserver,
+    ligar_batimentos_ao_cliente,
+    registrar_entregas,
+)
 from .batimento.cadastro import criar_tabela_de_regras, regras_publicadas
-from .batimento.rotina import Opcoes, executar_batimento
+from .batimento.entrega import exigir_que_possa_refazer, troca_travada
+from .batimento.fila import registrar_feito
+from .batimento.rotina import Opcoes, Resumo, executar_batimento
 from .cadastro import ler_origem, publicar
 from .captura import Recursos
 from .conectores import criar_conector
@@ -70,12 +78,18 @@ def _conferir_tabelas(motor: Engine) -> None:
 def _conferir_batimentos(motor: Engine) -> None:
     if motor.dialect.name == "sqlite":
         ligar_batimentos_ao_cliente(motor)
+        registrar_entregas(motor)
         return
     colunas = {c["name"] for c in inspect(motor).get_columns("IntegracaoBatimentos")}
     if "IntegracaoCliente_ID" not in colunas:
         raise ErroOperacao(
             "BANCO_DESATUALIZADO",
             "A tabela IntegracaoBatimentos é de uma versão anterior. Siga o início de sql/005_batimento.sql.",
+        )
+    if "BaixadoEm" not in colunas:
+        raise ErroOperacao(
+            "BANCO_DESATUALIZADO",
+            "Faltam colunas em IntegracaoBatimentos. Execute sql/007_entrega_batimento.sql.",
         )
 
 
@@ -182,14 +196,34 @@ def _agendador(args: argparse.Namespace, ambiente: Ambiente) -> None:
 
 
 def _batimento(args: argparse.Namespace, ambiente: Ambiente) -> None:
-    opcoes = Opcoes(args.confirmar_data, args.autorizar_inclusao, args.autorizar_devolucao, args.refazer)
+    opcoes = Opcoes(
+        args.confirmar_data,
+        args.autorizar_inclusao,
+        args.autorizar_devolucao,
+        args.refazer,
+        args.permitir_reimportacao,
+    )
     recursos = _recursos(ambiente)
     cliente_id = _integracao_id(recursos, args.codigo)
     with recursos.sessoes() as sessao:
         publicadas = regras_publicadas(sessao, cliente_id)
     print(f"Regras do batimento: versão {publicadas.versao}.")
     ambiente = ambiente.do_cliente(args.codigo)
-    resumo = executar_batimento(ambiente, args.data, publicadas.regras, opcoes, print, publicadas.versao)
+
+    regra, confirmado = publicadas.regras.limites.refazer_entregue, opcoes.permitir_reimportacao
+    inicio, usuario = agora(), getpass.getuser()
+
+    @contextmanager
+    def trocando(feito: Resumo) -> Iterator[None]:
+        with troca_travada(recursos.sessoes, cliente_id, args.data, regra, confirmado) as sessao:
+            registrar_feito(sessao, cliente_id, args.data, opcoes, usuario, inicio, feito)
+            yield
+
+    with recursos.sessoes() as sessao:  # antes de gerar, para não esperar à toa
+        exigir_que_possa_refazer(sessao, cliente_id, args.data, regra, confirmado)
+    resumo = executar_batimento(
+        ambiente, args.data, publicadas.regras, opcoes, print, publicadas.versao, trocando
+    )
     for nome, quantidade in resumo.numeros.items():
         print(f"  {nome}: {quantidade}")
     for aviso in resumo.avisos:
@@ -252,7 +286,9 @@ def _montar_argumentos() -> argparse.ArgumentParser:
     comando("executar", _executar, "enfileira uma execução manual").add_argument("codigo")
     agendador = comando("agendador", _agendador, "processa agendas e fila continuamente")
     agendador.add_argument("--uma-vez", action="store_true", help="executa um ciclo e termina")
-    batimento = comando("batimento", _batimento, "faz o batimento de um cliente, sem registrar no painel")
+    batimento = comando(
+        "batimento", _batimento, "faz o batimento de um cliente na hora, sem passar pela fila"
+    )
     batimento.add_argument("codigo", help="código do cliente")
     batimento.add_argument("--data", type=date.fromisoformat, default=date.today(), help="AAAA-MM-DD")
     batimento.add_argument(
@@ -263,6 +299,9 @@ def _montar_argumentos() -> argparse.ArgumentParser:
         "--autorizar-devolucao", action="store_true", help="aceita devolução fora do normal"
     )
     batimento.add_argument("--refazer", action="store_true", help="gera de novo e guarda a pasta anterior")
+    batimento.add_argument(
+        "--permitir-reimportacao", action="store_true", help="refaz mesmo o que já foi baixado ou importado"
+    )
     painel = comando("painel", _painel, "inicia o painel web")
     painel.add_argument("--host", default="127.0.0.1")
     painel.add_argument("--porta", type=int, default=8080)

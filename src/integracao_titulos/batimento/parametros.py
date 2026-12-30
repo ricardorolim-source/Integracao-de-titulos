@@ -318,10 +318,14 @@ class Empreendimentos(Modelo):
         return exato if exato is not None else self._sem_acento.get(sem_acento(empresa))
 
 
+RefazerEntregue = Literal["confirmar", "impedir", "permitir"]
+
+
 class Limites(Modelo):
     limite_sem_autorizacao: float = Field(gt=0, le=100)
     variacao_da_base: float = Field(gt=0, le=100)
     tolerancia_conferencia: float = Field(default=5, ge=0, le=100)
+    refazer_entregue: RefazerEntregue = "confirmar"  # o dia que já teve arquivo baixado ou importado
 
 
 class RegrasBatimento(Modelo):

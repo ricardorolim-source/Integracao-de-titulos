@@ -4,7 +4,7 @@ import logging
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import exists, select, update
 from sqlalchemy.orm import Session, aliased, joinedload
@@ -14,8 +14,10 @@ from ..banco import Sessoes
 from ..cadastro import registrar_historico
 from ..captura import Recursos
 from ..erros import ErroOperacao, ExecucaoEncerrada
+from ..fila import travar_cliente
 from ..modelos import IntegracaoBatimento, IntegracaoCliente, StatusExecucao, agora
 from .cadastro import regras_publicadas
+from .entrega import exigir_que_possa_refazer, troca_travada
 from .rotina import Opcoes, Resumo, executar_batimento
 
 log = logging.getLogger(__name__)
@@ -31,7 +33,8 @@ def enfileirar_batimento(
     cliente_id = sessao.scalar(select(IntegracaoCliente.id).where(IntegracaoCliente.codigo == codigo))
     if cliente_id is None:
         raise ErroOperacao("INTEGRACAO_AUSENTE", "Escolha um cliente da lista.")
-    regras_publicadas(sessao, cliente_id)
+    travar_cliente(sessao, cliente_id)  # dois pedidos ao mesmo tempo passariam os dois pela conferência
+    regras = regras_publicadas(sessao, cliente_id).regras
     ativos = select(IntegracaoBatimento.id).where(
         IntegracaoBatimento.integracao_id == cliente_id, IntegracaoBatimento.status.in_(ATIVOS)
     )
@@ -39,6 +42,38 @@ def enfileirar_batimento(
         raise ErroOperacao(
             "BATIMENTO_EM_ANDAMENTO", "Este cliente já tem um batimento na fila ou em execução."
         )
+    exigir_que_possa_refazer(
+        sessao, cliente_id, dia, regras.limites.refazer_entregue, opcoes.permitir_reimportacao
+    )
+    return _registrar(sessao, cliente_id, dia, opcoes, usuario)
+
+
+def registrar_feito(
+    sessao: Session,
+    cliente_id: int,
+    dia: date,
+    opcoes: Opcoes,
+    usuario: str,
+    inicio: datetime,
+    resumo: Resumo,
+) -> None:
+    """O da linha de comando não passa pela fila, mas precisa contar para a trava e aparecer no painel."""
+    feito = {
+        "status": _situacao(resumo),
+        "inicio_em": inicio,
+        "fim_em": agora(),
+        "resumo_json": resumo.em_json(),
+    }
+    _registrar(sessao, cliente_id, dia, opcoes, usuario, **feito)
+
+
+def _situacao(resumo: Resumo) -> StatusExecucao:
+    return StatusExecucao.SUCESSO_COM_REJEICOES if resumo.avisos else StatusExecucao.SUCESSO
+
+
+def _registrar(
+    sessao: Session, cliente_id: int, dia: date, opcoes: Opcoes, usuario: str, **feito: object
+) -> IntegracaoBatimento:
     pedido = IntegracaoBatimento(
         integracao_id=cliente_id,
         dia=dia,
@@ -46,12 +81,21 @@ def enfileirar_batimento(
         autorizar_inclusao=opcoes.autorizar_inclusao,
         autorizar_devolucao=opcoes.autorizar_devolucao,
         refazer=opcoes.refazer,
+        permitir_reimportacao=opcoes.permitir_reimportacao,
         solicitado_por=usuario,
+        **feito,
     )
     sessao.add(pedido)
     sessao.flush()
     registrar_historico(
-        sessao, cliente_id, usuario, "BATIMENTO_SOLICITADO", batimento_id=pedido.id, dia=str(dia)
+        sessao,
+        cliente_id,
+        usuario,
+        "BATIMENTO_SOLICITADO",
+        batimento_id=pedido.id,
+        dia=str(dia),
+        refazer=opcoes.refazer,
+        permitir_reimportacao=opcoes.permitir_reimportacao,
     )
     return pedido
 
@@ -114,7 +158,11 @@ def _reivindicar(sessoes: Sessoes) -> IntegracaoBatimento | None:
 def _executar(recursos: Recursos, pedido: IntegracaoBatimento) -> None:
     log.info("batimento=%s iniciado", pedido.id)
     opcoes = Opcoes(
-        pedido.confirmar_data, pedido.autorizar_inclusao, pedido.autorizar_devolucao, pedido.refazer
+        pedido.confirmar_data,
+        pedido.autorizar_inclusao,
+        pedido.autorizar_devolucao,
+        pedido.refazer,
+        pedido.permitir_reimportacao,
     )
 
     ambiente = recursos.ambiente.do_cliente(pedido.integracao.codigo)
@@ -129,11 +177,29 @@ def _executar(recursos: Recursos, pedido: IntegracaoBatimento) -> None:
             # Valem as publicadas no momento em que o batimento começa, até o fim dele.
             with recursos.sessoes() as sessao:
                 publicadas = regras_publicadas(sessao, pedido.integracao_id)
+            regra = publicadas.regras.limites.refazer_entregue
+
+            @contextmanager
+            def trocando(feito: Resumo) -> Iterator[None]:
+                confirmado = pedido.permitir_reimportacao
+                with troca_travada(
+                    recursos.sessoes, pedido.integracao_id, pedido.dia, regra, confirmado
+                ) as sessao:
+                    # Junto com a troca: se o agendador cair depois, o que está na pasta tem registro.
+                    if not _alterar(sessao, pedido.id, resumo_json=feito.em_json()):
+                        raise ExecucaoEncerrada
+                    yield
+
             resumo = executar_batimento(
-                ambiente, pedido.dia, publicadas.regras, opcoes, avisar, publicadas.versao
+                ambiente,
+                pedido.dia,
+                publicadas.regras,
+                opcoes,
+                avisar,
+                publicadas.versao,
+                trocando,
             )
-        status = StatusExecucao.SUCESSO_COM_REJEICOES if resumo.avisos else StatusExecucao.SUCESSO
-        mensagem = None
+        status, mensagem = _situacao(resumo), None
     except ErroOperacao as erro:
         status, mensagem = StatusExecucao.ERRO, f"[{erro.codigo}] {erro.mensagem}"
     except Exception as erro:  # noqa: BLE001 - o pedido precisa terminar em estado final
@@ -153,16 +219,20 @@ def _executar(recursos: Recursos, pedido: IntegracaoBatimento) -> None:
 def _atualizar(sessoes: Sessoes, batimento_id: int, **valores: object) -> bool:
     """Falso se o pedido não está mais em execução."""
     with sessoes.begin() as sessao:
-        return bool(
-            sessao.execute(
-                update(IntegracaoBatimento)
-                .where(
-                    IntegracaoBatimento.id == batimento_id,
-                    IntegracaoBatimento.status == StatusExecucao.EXECUTANDO,
-                )
-                .values(**valores)
-            ).rowcount
-        )
+        return _alterar(sessao, batimento_id, **valores)
+
+
+def _alterar(sessao: Session, batimento_id: int, **valores: object) -> bool:
+    return bool(
+        sessao.execute(
+            update(IntegracaoBatimento)
+            .where(
+                IntegracaoBatimento.id == batimento_id,
+                IntegracaoBatimento.status == StatusExecucao.EXECUTANDO,
+            )
+            .values(**valores)
+        ).rowcount
+    )
 
 
 @contextmanager

@@ -219,6 +219,7 @@ ROTULOS = {
     "regra_vazia": "Se a linha da planilha estiver sem regra",
     "blacklist_vazia": "Se a planilha não tiver nenhum cliente",
     "tipos_sem_valor": "Tipos de parcela que valem como vazio na devolução",
+    "refazer_entregue": "Refazer um dia que já foi baixado ou importado",
     "tolerancia_conferencia": "Linhas com problema aceitas na conferência das regras (%)",
     "colunas_exigidas": "Colunas sem as quais a linha sai da base",
     "vencimento_invalido": "Se o vencimento não for uma data",
@@ -265,6 +266,7 @@ ROTULOS = {
     "textos_inconsistencias": "Textos dos arquivos de inconsistências",
 }
 AJUDAS = {
+    "refazer_entregue": "Importar os dois resultados pode repetir títulos no MAX.",
     "aba": "Deixe vazio só se a planilha tiver uma única aba.",
     "aba_lista": "Deixe vazio só se a planilha tiver uma única aba.",
     "chave_host_sha256": "Começa com SHA256:. Confirme com o cliente por outro canal.",
@@ -465,6 +467,9 @@ OPCOES = {
     "excel": "Excel (XLSX)",
     "numerar": "Numerar os repetidos",
     "na_pasta": "Na pasta dela, dentro da pasta do dia",
+    "confirmar": "Só com confirmação",
+    "impedir": "Não deixar",
+    "permitir": "Deixar, sem pedir nada",
     "no_arquivo_da_base": "Em outra aba do arquivo da base",
     "nao_cobrar": "Não cobrar",
     "em_aberto": "Tratar como em aberto",

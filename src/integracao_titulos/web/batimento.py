@@ -13,12 +13,14 @@ from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from ..batimento.cadastro import clientes_com_regras, regras_publicadas
 from ..batimento.entradas import resumo_sha256
+from ..batimento.entrega import entregue_no_dia, informar_importacao, registrar_download
 from ..batimento.fila import enfileirar_batimento
 from ..batimento.rotina import Opcoes, criar_pastas_entrada, na_pasta_do_cliente, pasta_do_dia
 from ..cadastro import registrar_historico
 from ..captura import Recursos
 from ..erros import ErroOperacao
-from ..modelos import IntegracaoBatimento, IntegracaoCliente
+from ..fila import travar_cliente
+from ..modelos import ImportacaoBatimento, IntegracaoBatimento, IntegracaoCliente
 from .seguranca import Leitor, Operador
 
 BATIMENTOS_NA_LISTA = 30
@@ -67,6 +69,13 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
         )
         if pedido is None or pedido.integracao is None:
             raise HTTPException(404, "Batimento não encontrado.")
+        return pedido
+
+    def obter_travado(sessao: Session, batimento_id: int) -> IntegracaoBatimento:
+        """Trava o cliente antes do batimento, na mesma ordem de quem pede e de quem troca os arquivos."""
+        pedido = obter(sessao, batimento_id)
+        travar_cliente(sessao, pedido.integracao_id)
+        sessao.refresh(pedido)  # pode ter mudado durante a espera
         return pedido
 
     @rotas.get("")
@@ -133,8 +142,11 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
         autorizar_inclusao: Annotated[bool, Form()] = False,
         autorizar_devolucao: Annotated[bool, Form()] = False,
         refazer: Annotated[bool, Form()] = False,
+        permitir_reimportacao: Annotated[bool, Form()] = False,
     ) -> Response:
-        opcoes = Opcoes(confirmar_data, autorizar_inclusao, autorizar_devolucao, refazer)
+        opcoes = Opcoes(
+            confirmar_data, autorizar_inclusao, autorizar_devolucao, refazer, permitir_reimportacao
+        )
         with recursos.sessoes.begin() as sessao:
             batimento_id = enfileirar_batimento(sessao, cliente, dia, opcoes, usuario.login).id
         return RedirectResponse(f"/batimento/{batimento_id}", status_code=303)
@@ -166,6 +178,7 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
         with recursos.sessoes() as sessao:
             pedido = obter(sessao, batimento_id)
             vigente = _vigente(sessao, pedido)
+            outro = entregue_no_dia(sessao, pedido.integracao_id, pedido.dia, exceto=pedido.id)
         resumo = json.loads(pedido.resumo_json) if pedido.resumo_json else None
         return pagina(
             request,
@@ -175,12 +188,38 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
             resumo=resumo,
             rotulos=NUMEROS,
             vigente=vigente,
+            outro_entregue=outro,
         )
+
+    @rotas.post("/{batimento_id}/importacao")
+    def importacao(
+        batimento_id: int,
+        usuario: Operador,
+        resultado: Annotated[ImportacaoBatimento, Form()],
+        baixado_em: Annotated[str, Form()] = "",
+    ) -> Response:
+        with recursos.sessoes.begin() as sessao:
+            pedido = obter_travado(sessao, batimento_id)
+            if resultado == ImportacaoBatimento.NAO_IMPORTADA and baixado_em != str(pedido.baixado_em or ""):
+                raise ErroOperacao(
+                    "TELA_DESATUALIZADA",
+                    "Alguém baixou arquivos depois que esta tela foi aberta. Abra de novo.",
+                )
+            informar_importacao(sessao, batimento_id, resultado)
+            registrar_historico(
+                sessao,
+                pedido.integracao_id,
+                usuario.login,
+                "BATIMENTO_IMPORTACAO",
+                batimento_id=batimento_id,
+                resultado=resultado,
+            )
+        return RedirectResponse(f"/batimento/{batimento_id}", status_code=303)
 
     @rotas.get("/{batimento_id}/arquivos/{posicao}")
     def baixar(batimento_id: int, posicao: int, usuario: Operador) -> Response:
         with recursos.sessoes.begin() as sessao:
-            pedido = obter(sessao, batimento_id)
+            pedido = obter_travado(sessao, batimento_id)
             arquivos = json.loads(pedido.resumo_json)["arquivos"] if pedido.resumo_json else []
             if not 0 <= posicao < len(arquivos):
                 raise HTTPException(404, "Arquivo não encontrado.")
@@ -194,11 +233,13 @@ def rotas_batimento(recursos: Recursos, pagina) -> APIRouter:  # noqa: ANN001
             caminho = (raiz / relativo).resolve()
             if not caminho.is_relative_to(raiz) or not caminho.is_file():
                 raise ErroOperacao("ARQUIVO_AUSENTE", "O arquivo não está mais na pasta de saída.")
-            # A linha de comando também refaz o dia e não passa pelo banco: o conteúdo é que decide.
+            # Alguém pode ter mexido na pasta por fora: o conteúdo é que decide.
             if resumo_sha256(caminho) != arquivos[posicao]["sha256"]:
                 raise ErroOperacao(
                     "ARQUIVO_ALTERADO", "O arquivo da pasta de saída não é mais o deste batimento."
                 )
+            if arquivos[posicao].get("importar", True):
+                registrar_download(sessao, batimento_id)
             registrar_historico(
                 sessao,
                 pedido.integracao_id,

@@ -24,6 +24,17 @@
 {% endfor %}
 </tbody></table></div>
 <p class="nota">Ordem de importação no MAX: baixa, inclusão, devolução e blacklist, contatos. Espere cada uma terminar.</p>
+<h2>Importação</h2>
+{% if outro_entregue %}<p class="mensagem">Atenção: o batimento nº {{ outro_entregue.id }}, deste mesmo dia, {% if outro_entregue.importacao == "IMPORTADA" %}já foi importado{% else %}já teve arquivo baixado{% endif %}. Importar os dois pode repetir títulos no MAX.</p>{% endif %}
+<p>{% if pedido.importacao == "IMPORTADA" %}Importado no MAX.{% elif pedido.importacao == "NAO_IMPORTADA" %}Nada deste batimento foi importado.{% elif pedido.baixado_em %}Arquivos baixados em {{ pedido.baixado_em|data }}. Falta informar se foram importados.{% else %}Nenhum arquivo de importação foi baixado pelo painel.{% endif %}</p>
+{% if usuario.pode_operar and pedido.importacao != "IMPORTADA" %}
+<form method="post" action="/batimento/{{ pedido.id }}/importacao">
+<input type="hidden" name="baixado_em" value="{{ pedido.baixado_em or "" }}">
+<button name="resultado" value="IMPORTADA">Já importei</button>
+{% if pedido.importacao != "NAO_IMPORTADA" %}<button name="resultado" value="NAO_IMPORTADA" class="secundario">Não importei nada</button>{% endif %}
+</form>
+<p class="nota">Marque Já importei se ao menos um arquivo entrou no MAX, mesmo copiado direto da pasta. Isso não pode ser desfeito.</p>
+{% endif %}
 <h2>Números</h2>
 <div class="rolagem"><table>
 <thead><tr><th>O quê</th><th class="num">Quantidade</th></tr></thead>

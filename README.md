@@ -47,6 +47,8 @@ Se só faltar a tabela `IntegracaoExecucaoEtapas`, execute
 Se só faltar a tabela `IntegracaoBatimentos`, execute [sql/005_batimento.sql](sql/005_batimento.sql).
 Se só faltar a tabela `IntegracaoRegrasBatimento`, execute
 [sql/006_regras_batimento.sql](sql/006_regras_batimento.sql).
+Se faltar a coluna `BaixadoEm` em `IntegracaoBatimentos`, execute
+[sql/007_entrega_batimento.sql](sql/007_entrega_batimento.sql).
 Depois, defina no ambiente ou em um arquivo `.env`:
 
 | Variável | Padrão |
@@ -203,7 +205,15 @@ A saída fica em `output/CODIGO/AAAA-MM-DD/`. Arquivo sem nenhuma linha não é 
 O batimento para, sem gravar nada, se faltar ou vier estragado um arquivo obrigatório, se a base ou uma lista for
 de outro dia, ou se houver vencimento inválido. A inclusão ou a devolução fica
 retida, até ser autorizada, se passar do limite das regras (na VIC, 5% dos títulos abertos, ou base que mudou mais de
-1% de um dia para o outro). Refazer um dia guarda a pasta anterior com outro nome. A suspeita de revenda (passo 14 do
+1% de um dia para o outro). Refazer um dia guarda a pasta anterior com outro nome.
+
+Depois de importar no MAX, abra o batimento e marque **Já importei** (não pode ser desfeito) ou **Não importei nada**.
+Um dia importado, ou com arquivo de importação baixado e sem resposta, só é refeito com a confirmação da tela (na linha
+de comando, `--permitir-reimportacao`). A regra **Refazer um dia que já foi baixado ou importado**, nos limites do
+cliente, também permite proibir ou liberar. O batimento feito pela linha de comando
+também aparece no painel. O sistema não vê os arquivos copiados direto da pasta: nesse caso, informe a importação.
+
+A suspeita de revenda (passo 14 do
 guia) continua sendo conferida por uma pessoa.
 
 Dado com problema que não para o batimento, mas aparece nos avisos ou nas inconsistências:

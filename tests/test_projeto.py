@@ -14,7 +14,7 @@ from integracao_titulos.batimento.cadastro import RegrasPublicadas, regras_publi
 from integracao_titulos.batimento.parametros import regras_da_vic
 from integracao_titulos.configuracao import carregar_yaml
 from integracao_titulos.erros import ErroConexao, ErroConfiguracao, ErroOperacao
-from integracao_titulos.modelos import Base
+from integracao_titulos.modelos import Base, IntegracaoBatimento
 
 RAIZ = Path(__file__).parent.parent
 EXEMPLO = RAIZ / "exemplos" / "cliente_exemplo.yaml"
@@ -173,8 +173,39 @@ def test_batimentos_antigos_passam_para_o_unico_cliente(executar_cli, tmp_path, 
     for _ in range(2):
         assert "INTEGRACAO_AUSENTE" in executar_cli("executar", "inexistente")[1]
     with sqlite3.connect(tmp_path / "cli.db") as banco:
-        assert banco.execute("SELECT * FROM IntegracaoBatimentos").fetchall() == [(7, dono)]
+        assert banco.execute("SELECT * FROM IntegracaoBatimentos").fetchall() == [(7, dono, None, None, 0)]
     banco.close()
+
+
+def test_downloads_antigos_contam_para_a_trava(executar_cli, tmp_path):
+    executar_cli("criar-banco")
+    executar_cli("publicar", EXEMPLO)
+    with sqlite3.connect(tmp_path / "cli.db") as banco:
+        for coluna in ("BaixadoEm", "Importacao", "PermitirReimportacao"):
+            banco.execute(f"ALTER TABLE IntegracaoBatimentos DROP COLUMN {coluna}")
+        for dia in (22, 23):
+            banco.execute(
+                "INSERT INTO IntegracaoBatimentos (IntegracaoCliente_ID, Dia, Status, ConfirmarData, "
+                "AutorizarInclusao, AutorizarDevolucao, Refazer, SolicitadoPor, CriadoEm) "
+                f"VALUES (1, '2026-12-{dia}', 'SUCESSO', 0, 0, 0, 0, 'x', '2026-12-{dia}')"
+            )
+        banco.execute(
+            "INSERT INTO IntegracaoHistorico "
+            "(IntegracaoCliente_ID, OcorridoEm, Usuario, Evento, DetalheJson) "
+            "VALUES (1, '2026-12-24 10:00:00.000000', 'x', 'BATIMENTO_BAIXADO', '{\"batimento_id\": 2}')"
+        )
+    banco.close()
+    for _ in range(2):
+        assert "INTEGRACAO_AUSENTE" in executar_cli("executar", "inexistente")[1]
+    sessoes = criar_sessoes(criar_motor(f"sqlite:///{tmp_path / 'cli.db'}"))
+    with sessoes.begin() as sessao:
+        antigos = sessao.query(IntegracaoBatimento).order_by(IntegracaoBatimento.id).all()
+        assert [bool(b.baixado_em) for b in antigos] == [False, True]
+        assert not any(b.permitir_reimportacao for b in antigos)
+        publicar_regras(sessao, 1)
+    pedido = ("batimento", "cliente-exemplo", "--data", "2026-12-23", "--refazer")
+    assert "BATIMENTO_ENTREGUE" in executar_cli(*pedido)[1]
+    assert "BATIMENTO_ENTREGUE" not in executar_cli(*pedido, "--permitir-reimportacao")[1]
 
 
 def test_sql_server_desatualizado_pede_o_script(monkeypatch):
@@ -188,6 +219,9 @@ def test_sql_server_desatualizado_pede_o_script(monkeypatch):
     )
     monkeypatch.setattr(cli, "inspect", lambda _motor: inspetor)
     with pytest.raises(ErroOperacao, match="005_batimento"):
+        cli._conferir_tabelas(motor)
+    inspetor.get_columns = lambda _tabela: [{"name": "Dia"}, {"name": "IntegracaoCliente_ID"}]
+    with pytest.raises(ErroOperacao, match="007_entrega_batimento"):
         cli._conferir_tabelas(motor)
 
 

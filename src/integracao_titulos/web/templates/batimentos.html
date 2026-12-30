@@ -14,6 +14,7 @@
 <label><span><input type="checkbox" name="autorizar_inclusao" value="true"> Autorizo a inclusão fora do normal</span></label>
 <label><span><input type="checkbox" name="autorizar_devolucao" value="true"> Autorizo a devolução fora do normal</span></label>
 <label><span><input type="checkbox" name="refazer" value="true"> Refazer, se esse dia já foi feito (a pasta anterior é guardada)</span></label>
+<label><span><input type="checkbox" name="permitir_reimportacao" value="true"> Confirmo refazer mesmo que já tenha sido baixado ou importado: pode repetir títulos no MAX</span></label>
 {% endif %}
 <div class="acoes">{% if usuario.pode_operar %}<button>Fazer o batimento</button> <button class="secundario" formaction="/batimento/pastas">Criar as pastas do dia</button> {% endif %}{% if clientes|length > 1 %}<button class="secundario" formmethod="get" formnovalidate>Ver batimentos do cliente</button> {% endif %}{% if usuario.pode_operar %}<span class="nota">Marque as opções só se o sistema pedir.</span>{% endif %}</div>
 </form>
@@ -27,7 +28,7 @@
 <thead><tr><th class="num">Nº</th><th>Cliente</th><th>Dia</th><th>Situação</th><th>Pedido em</th><th>Terminou em</th><th>Pedido por</th></tr></thead>
 <tbody>
 {% for p in pedidos %}
-<tr><td class="num"><a href="/batimento/{{ p.id }}">{{ p.id }}</a></td><td>{{ p.integracao.codigo }}</td><td><a href="/batimento/{{ p.id }}">{{ p.dia.strftime("%d/%m/%Y") }}</a></td><td>{% if p.status == "SUCESSO_COM_REJEICOES" %}<span class="situacao s-sucesso_com_rejeicoes">Concluído com avisos</span>{% else %}{{ situacao(p.status) }}{% endif %}{% if p.ativo and p.etapa %}<br><span class="nota">{{ p.etapa }}</span>{% endif %}</td><td>{{ p.criado_em|data }}</td><td>{{ p.fim_em|data }}</td><td>{{ p.solicitado_por }}</td></tr>
+<tr><td class="num"><a href="/batimento/{{ p.id }}">{{ p.id }}</a></td><td>{{ p.integracao.codigo }}</td><td><a href="/batimento/{{ p.id }}">{{ p.dia.strftime("%d/%m/%Y") }}</a></td><td>{% if p.status == "SUCESSO_COM_REJEICOES" %}<span class="situacao s-sucesso_com_rejeicoes">Concluído com avisos</span>{% else %}{{ situacao(p.status) }}{% endif %}{% if p.ativo and p.etapa %}<br><span class="nota">{{ p.etapa }}</span>{% elif p.importacao == "IMPORTADA" %}<br><span class="nota">Importado</span>{% elif p.baixado_em and not p.importacao %}<br><span class="nota">Baixado, falta informar a importação</span>{% endif %}</td><td>{{ p.criado_em|data }}</td><td>{{ p.fim_em|data }}</td><td>{{ p.solicitado_por }}</td></tr>
 {% endfor %}
 </tbody></table></div>
 {% if pedidos|length == limite %}<p class="nota">São exibidos os {{ limite }} últimos.</p>{% endif %}

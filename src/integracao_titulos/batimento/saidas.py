@@ -47,11 +47,15 @@ COLUNAS_MAX_INCONSISTENCIAS = (
 )
 
 
+DE_CONFERENCIA = ("base_tratada", "max_tratada", "base_inconsistencias", "max_inconsistencias")
+
+
 @dataclass(frozen=True)
 class Arquivo:
     caminho: str  # relativo à pasta do dia
     linhas: int
     sha256: str
+    importar: bool = True  # falso nos de conferência, que não vão para o MAX
 
 
 class Gravador:
@@ -98,7 +102,7 @@ class Gravador:
             return 0
         with destino.open("rb") as gravado:
             sha256 = hashlib.file_digest(gravado, "sha256").hexdigest()
-        self.arquivos.append(Arquivo(relativo, quantidade, sha256))
+        self.arquivos.append(Arquivo(relativo, quantidade, sha256, tipo not in DE_CONFERENCIA))
         return quantidade
 
     def _escrever(self, destino: Path, colunas: Iterable[str], linhas: Iterable[Iterable[str]]) -> int:

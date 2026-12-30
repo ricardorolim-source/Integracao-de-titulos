@@ -406,6 +406,11 @@ class IntegracaoSaida(Base):
     processamento: Mapped[IntegracaoProcessamento] = relationship(back_populates="saida")
 
 
+class ImportacaoBatimento(StrEnum):
+    IMPORTADA = "IMPORTADA"
+    NAO_IMPORTADA = "NAO_IMPORTADA"
+
+
 class IntegracaoBatimento(Base):
     """Pedido de batimento de um cliente. O resumo só tem quantidades, avisos e nomes de arquivo."""
 
@@ -425,6 +430,9 @@ class IntegracaoBatimento(Base):
     autorizar_inclusao: Mapped[bool] = mapped_column("AutorizarInclusao", Boolean, default=False)
     autorizar_devolucao: Mapped[bool] = mapped_column("AutorizarDevolucao", Boolean, default=False)
     refazer: Mapped[bool] = mapped_column("Refazer", Boolean, default=False)
+    permitir_reimportacao: Mapped[bool] = mapped_column(
+        "PermitirReimportacao", Boolean, default=False, server_default=text("0")
+    )
     solicitado_por: Mapped[str] = mapped_column("SolicitadoPor", Unicode(100))
     criado_em: Mapped[datetime] = mapped_column("CriadoEm", DataHora, default=agora)
     inicio_em: Mapped[datetime | None] = mapped_column("InicioEm", DataHora)
@@ -433,6 +441,8 @@ class IntegracaoBatimento(Base):
     etapa: Mapped[str | None] = mapped_column("Etapa", Unicode(200))
     mensagem: Mapped[str | None] = mapped_column("Mensagem", UnicodeText)
     resumo_json: Mapped[str | None] = mapped_column("ResumoJson", UnicodeText)
+    baixado_em: Mapped[datetime | None] = mapped_column("BaixadoEm", DataHora)
+    importacao: Mapped[str | None] = mapped_column("Importacao", String(20))  # vazio: ninguém informou
 
     integracao: Mapped[IntegracaoCliente] = relationship()
 

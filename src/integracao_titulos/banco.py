@@ -76,6 +76,26 @@ def ligar_batimentos_ao_cliente(motor: Engine) -> None:
         conexao.commit()
 
 
+def registrar_entregas(motor: Engine) -> None:
+    """Atualiza um SQLite de antes da trava de refazer. Os downloads antigos estão no histórico."""
+    colunas = "SELECT name FROM pragma_table_info('IntegracaoBatimentos')"
+    with motor.connect() as conexao:
+        conexao.exec_driver_sql("BEGIN IMMEDIATE")
+        if "BaixadoEm" not in conexao.exec_driver_sql(colunas).scalars().all():
+            for nova in (
+                "BaixadoEm DATETIME",
+                "Importacao VARCHAR(20)",
+                "PermitirReimportacao BOOLEAN DEFAULT 0 NOT NULL",
+            ):
+                conexao.exec_driver_sql(f"ALTER TABLE IntegracaoBatimentos ADD COLUMN {nova}")
+            conexao.exec_driver_sql(
+                "UPDATE IntegracaoBatimentos SET BaixadoEm = (SELECT MAX(h.OcorridoEm) "
+                "FROM IntegracaoHistorico h WHERE h.Evento = 'BATIMENTO_BAIXADO' AND "
+                "json_extract(h.DetalheJson, '$.batimento_id') = IntegracaoBatimentos.IntegracaoBatimento_ID)"
+            )
+        conexao.commit()
+
+
 def criar_sessoes(motor: Engine) -> Sessoes:
     return sessionmaker(motor, expire_on_commit=False)
 

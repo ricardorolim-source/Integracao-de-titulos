@@ -57,6 +57,7 @@ CREATE TABLE [IntegracaoBatimentos] (
 	[AutorizarInclusao] BIT NOT NULL,
 	[AutorizarDevolucao] BIT NOT NULL,
 	[Refazer] BIT NOT NULL,
+	[PermitirReimportacao] BIT NOT NULL DEFAULT 0,
 	[SolicitadoPor] NVARCHAR(100) NOT NULL,
 	[CriadoEm] DATETIME2(0) NOT NULL,
 	[InicioEm] DATETIME2(0) NULL,
@@ -65,6 +66,8 @@ CREATE TABLE [IntegracaoBatimentos] (
 	[Etapa] NVARCHAR(200) NULL,
 	[Mensagem] NVARCHAR(max) NULL,
 	[ResumoJson] NVARCHAR(max) NULL,
+	[BaixadoEm] DATETIME2(0) NULL,
+	[Importacao] VARCHAR(20) NULL,
 	PRIMARY KEY ([IntegracaoBatimento_ID]),
 	CONSTRAINT [CK_IntegracaoBatimentos_Status] CHECK (Status IN ('AGUARDANDO', 'EXECUTANDO', 'SUCESSO', 'SUCESSO_COM_REJEICOES', 'ERRO', 'CANCELADA')),
 	FOREIGN KEY([IntegracaoCliente_ID]) REFERENCES [IntegracaoClientes] ([IntegracaoCliente_ID])

@@ -78,6 +78,7 @@ ROTULOS = {
     "CSV_BAIXADO": "CSV baixado",
     "BATIMENTO_SOLICITADO": "Batimento solicitado",
     "BATIMENTO_BAIXADO": "Arquivo do batimento baixado",
+    "BATIMENTO_IMPORTACAO": "Importação do batimento informada",
     "REGRAS_BATIMENTO_RASCUNHO": "Rascunho das regras do batimento criado",
     "REGRAS_BATIMENTO_PUBLICADAS": "Regras do batimento publicadas",
     "REGRAS_BATIMENTO_DESCARTADAS": "Rascunho das regras do batimento descartado",
